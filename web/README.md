@@ -38,9 +38,9 @@ burning two minutes on a search that cannot succeed.
 
 **Best of N** — set *Seeds to try* above 1 and the server runs that many searches
 in parallel, one process per seed. Every legal map is kept and ranked by mean
-Polsby-Popper, then by minimum Polsby-Popper, then by perimeter. This is the
-compactness reroll from `PROJECT_SUMMARY.md`, automated: population equality is
-already solved by the CP-SAT repair stage, so the seeds are competing on shape.
+Polsby-Popper, then by minimum Polsby-Popper, then by perimeter. Population
+equality is already solved by the CP-SAT repair stage, so the seeds are
+competing purely on shape — it automates the manual reroll for a better map.
 
 Because CP-SAT is configured with `num_workers = 1`, seeds scale cleanly across
 cores. Four at a time on an 8-core machine costs roughly the wall time of one.
