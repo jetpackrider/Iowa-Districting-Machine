@@ -60,8 +60,9 @@ being bit-for-bit reproducible above 1, so pass `--workers 1` when a given seed
 must always yield the identical map. Machines that report no core count fall
 back to 1 and behave exactly as before.
 
-Every run writes a PNG map (districts coloured, all 99 counties outlined and
-labelled), a `county,district,population` CSV, and a JSON metrics file.
+Every run writes a `county,district,population` CSV and a JSON metrics file.
+Add `--png` for a rendered image; the web UI draws its own map from the same
+data, so the image is optional.
 
 ## Rules enforced
 
@@ -137,10 +138,21 @@ except in the preflight case above.
 
 - `iowa_redistrict.py` — the generator
 - `build_data.py` — rebuilds the data bundle from primary sources
-- `data/iowa_counties.csv` — population, centroid, area, perimeter per county
-- `data/iowa_adjacency.json` — rook edge list with shared border lengths in km
-- `data/iowa_counties.gpkg` — county polygons, EPSG:5070
-- `out/` — example outputs
+- `export_geojson.py` — turns the geopackage into the outline file, once
+- `iowa_counties.csv` — population, centroid, area, perimeter per county
+- `iowa_adjacency.json` — rook edge list with shared border lengths in km
+- `iowa_counties.geojson` — county outlines, EPSG:5070, used by the browser map
+  and by Reock
+- `iowa_counties.gpkg` — source polygons; only `--png` and `export_geojson.py`
+  read this
+
+## Dependencies
+
+**`ortools` and nothing else.** Areas and shared border lengths come from the
+county table, so Polsby-Popper is exact without any geometry library; Reock uses
+a minimum enclosing circle over the outline vertices, in pure Python.
+
+`geopandas` and `matplotlib` are optional and needed only for `--png`.
 
 ## Data
 

@@ -3,8 +3,10 @@
 
 import express from "express";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
-import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, summarize } from "./runner.js";
+import { spawn } from "node:child_process";
+import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, summarize, findPython } from "./runner.js";
 
 const PORT = Number(process.env.PORT || 5175);
 const app = express();
@@ -16,7 +18,26 @@ app.use(express.json());
 app.use("/out", express.static(OUT_ROOT, { maxAge: "1h", index: false }));
 
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true, problems: checkEnvironment() });
+  const py = findPython();
+  res.json({
+    ok: true,
+    problems: checkEnvironment(),
+    platform: process.platform,
+    python: py ? { command: [py.cmd, ...py.args].join(" "), source: py.source } : null,
+  });
+});
+
+// County outlines in EPSG:5070, shared by the browser map and the solver's
+// Reock calculation. Static and immutable, so cache it hard.
+app.get("/api/outlines", (req, res) => {
+  const file = path.join(REPO, "files", "iowa_counties.geojson");
+  if (!fs.existsSync(file)) {
+    return res.status(404).json({
+      error: "iowa_counties.geojson missing — run: python files/export_geojson.py --datadir files",
+    });
+  }
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.sendFile(file);
 });
 
 app.get("/api/runs", (req, res) => {
@@ -98,16 +119,74 @@ if (SERVE_DIST && fs.existsSync(dist)) {
   app.get(/^\/(?!api|out).*/, (req, res) => res.redirect(302, UI_URL + req.originalUrl));
 }
 
-app.listen(PORT, "127.0.0.1", () => {
-  const problems = checkEnvironment();
-  if (SERVE_DIST && fs.existsSync(dist)) {
-    console.log(`iowa districting  →  http://127.0.0.1:${PORT}`);
-  } else {
-    console.log(`api on ${PORT} · open the UI at  →  ${UI_URL}`);
-    if (SERVE_DIST) console.log("  (no dist/ found — run `npm run build` first)");
+// Opening a browser is per-platform and not worth a dependency.
+function openBrowser(url) {
+  const [cmd, args] =
+    process.platform === "win32"
+      ? ["cmd", ["/c", "start", "", url]]
+      : process.platform === "darwin"
+      ? ["open", [url]]
+      : ["xdg-open", [url]];
+  try {
+    spawn(cmd, args, { stdio: "ignore", detached: true, windowsHide: true }).unref();
+  } catch {
+    /* the URL is printed anyway */
   }
-  if (problems.length) {
-    console.log("environment problems:");
-    for (const p of problems) console.log(`  - ${p}`);
-  }
+}
+
+// A crash here used to take the launcher window with it, leaving nothing to
+// read. Say what happened, on stderr, which the launcher captures to a file.
+process.on("uncaughtException", (err) => {
+  console.error(`\nThe server hit an unexpected error and stopped:\n${err?.stack || err}\n`);
+  process.exit(1);
 });
+
+function start(port, attemptsLeft) {
+  // Handlers are attached before listen() so a bind failure cannot race the
+  // success message. app.listen(port, host, cb) binds immediately and only
+  // registers the error handler a tick later, which announces the wrong port.
+  const server = http.createServer(app);
+
+  server.on("listening", () => {
+    const bound = server.address().port;
+    const problems = checkEnvironment();
+    const serving = SERVE_DIST && fs.existsSync(dist);
+    const url = serving ? `http://localhost:${bound}` : UI_URL;
+
+    if (serving) {
+      console.log(`iowa districting  →  ${url}`);
+    } else {
+      console.log(`api on ${bound} · open the UI at  →  ${UI_URL}`);
+      if (SERVE_DIST) console.log("  (no dist/ found — run `npm run build` first)");
+    }
+    if (problems.length) {
+      console.log("environment problems:");
+      for (const p of problems) console.log(`  - ${p}`);
+    }
+    if (process.argv.includes("--open")) openBrowser(url);
+  });
+
+  server.on("error", (err) => {
+    if (err.code === "EADDRINUSE" && attemptsLeft > 0) {
+      // Almost always another copy still running in a window someone left open.
+      console.log(`port ${port} is busy, trying ${port + 1}...`);
+      start(port + 1, attemptsLeft - 1);
+      return;
+    }
+    if (err.code === "EADDRINUSE") {
+      console.error(
+        `\nCould not start: ports ${PORT}-${port} are all in use.\n` +
+        `The app is probably already running in another window. Close it and try again.\n`
+      );
+    } else if (err.code === "EACCES") {
+      console.error(`\nCould not start: not allowed to open port ${port}.\n`);
+    } else {
+      console.error(`\nCould not start the server:\n${err?.stack || err}\n`);
+    }
+    process.exit(1);
+  });
+
+  server.listen(port, "127.0.0.1");
+}
+
+start(PORT, 10);

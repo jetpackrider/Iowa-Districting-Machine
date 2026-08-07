@@ -359,3 +359,34 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 
 .districts td.is-worst { color: var(--warn); font-weight: 600; }
 .chip-warn { background: var(--warn-soft); color: var(--warn); border-color: #eddcc0; }
+
+/* ---------------------------------------------------------------- svg map */
+
+.mapview { position: relative; }
+.mapview svg { display: block; width: 100%; height: auto; background: #fff; border: 1px solid var(--line-soft); border-radius: 8px; }
+
+.county { cursor: default; }
+.county.is-hover { filter: brightness(0.92); }
+
+.county-labels text { font-size: 6.2px; fill: #2b2b2b; font-family: inherit; }
+
+.district-labels rect { fill: #fff; stroke: #333; stroke-width: 1; opacity: 0.93; }
+.district-labels .dl-num { font-size: 15px; font-weight: 700; fill: #111; }
+.district-labels .dl-pop { font-size: 11px; font-weight: 600; fill: #111; font-family: var(--mono); }
+
+.map-hover {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.map-hover strong { font-weight: 600; }
+
+.map-card .panel-meta a { color: var(--accent); text-decoration: none; }
+.map-card .panel-meta a:hover { text-decoration: underline; }

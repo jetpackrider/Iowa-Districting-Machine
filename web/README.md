@@ -6,6 +6,10 @@ solver work, and compare the maps it produces.
 Everything runs on this machine — a Vite/React frontend, an Express server, and
 the existing Python generator. No network calls, no external services.
 
+Most people should just double-click `Start Windows.cmd` or `Start Mac.command`
+in the repo root — see the [top-level README](../README.md). What follows is for
+working on the code.
+
 ```bash
 cd web
 npm install     # once
@@ -14,16 +18,22 @@ npm run dev     # http://localhost:5174
 
 `npm run dev` starts both processes: Express on **5175** (runs python, serves
 generated files) and Vite on **5174** (the UI, proxying `/api` and `/out`).
+Opening 5175 in a browser redirects to the UI rather than 404ing.
 
-Requires the venv at the repo root:
+`npm start` instead serves the built UI and the API from **5175** alone, which is
+what the launchers use. Add `--open` to open a browser on boot.
+
+Requires a Python with OR-Tools. The server looks for `.venv\Scripts\python.exe`,
+`.venv/bin/python`, then `py -3` / `python3` on PATH, and reports what it found
+at `/api/health` rather than failing mid-run:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install ortools geopandas matplotlib
+python3 -m venv .venv                       # py -3 -m venv .venv on Windows
+.venv/bin/python -m pip install ortools     # .venv\Scripts\python on Windows
 ```
 
-The server checks for it at startup and reports what's missing rather than
-failing mid-run.
+`geopandas` and `matplotlib` are not needed — the UI draws the map itself from
+`files/iowa_counties.geojson`.
 
 ## What the UI does
 
@@ -114,6 +124,8 @@ or `3` cancels the remaining seeds, since no other seed can do better.
 npm run build     # compiles the frontend
 npm run smoke     # renders every component against a real run in out/
 npm run domcheck  # builds, then executes the bundle in jsdom and asserts it mounts
+npm run mapcheck  # mounts MapCard with fetch answering from the real files and
+                  # asserts the SVG has 99 county paths plus one per district
 ```
 
 `npm run smoke` needs at least one completed run in `web/out/`. `domcheck` is the

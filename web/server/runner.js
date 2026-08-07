@@ -4,7 +4,7 @@
 // A "run" is one parameter set evaluated over N seeds; each seed is its own
 // python process, and they execute in parallel up to a concurrency cap.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,9 +16,62 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, "../..");
 export const OUT_ROOT = path.join(REPO, "web", "out");
 
-const PYTHON = path.join(REPO, ".venv", "bin", "python");
 const SCRIPT = path.join(REPO, "files", "iowa_redistrict.py");
 const DATA_DIR = path.join(REPO, "files");
+const IS_WINDOWS = process.platform === "win32";
+
+// Windows venvs put the interpreter in Scripts\python.exe, POSIX ones in
+// bin/python. Fall back to whatever is on PATH so a global install works too;
+// on Windows that usually means the `py` launcher rather than `python`.
+const VENV_PYTHONS = [
+  path.join(REPO, ".venv", "Scripts", "python.exe"),
+  path.join(REPO, ".venv", "bin", "python"),
+  path.join(REPO, ".venv", "Scripts", "python"),
+  path.join(REPO, ".venv", "bin", "python3"),
+];
+const PATH_PYTHONS = IS_WINDOWS
+  ? [["py", ["-3"]], ["python", []], ["python3", []]]
+  : [["python3", []], ["python", []]];
+
+let cachedPython = null;
+
+function hasOrtools(cmd, args) {
+  try {
+    const r = spawnSync(cmd, [...args, "-c", "import ortools"], {
+      encoding: "utf8",
+      timeout: 20000,
+      windowsHide: true,
+    });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The interpreter to run the solver with, or null if none has ortools. */
+export function findPython({ refresh = false } = {}) {
+  if (cachedPython && !refresh) return cachedPython;
+  for (const file of VENV_PYTHONS) {
+    if (fs.existsSync(file) && hasOrtools(file, [])) {
+      cachedPython = { cmd: file, args: [], source: "venv" };
+      return cachedPython;
+    }
+  }
+  for (const [cmd, args] of PATH_PYTHONS) {
+    if (hasOrtools(cmd, args)) {
+      cachedPython = { cmd, args, source: "path" };
+      return cachedPython;
+    }
+  }
+  cachedPython = null;
+  return null;
+}
+
+export function setupHint() {
+  return IS_WINDOWS
+    ? "py -3 -m venv .venv && .venv\\Scripts\\python -m pip install ortools"
+    : "python3 -m venv .venv && .venv/bin/python -m pip install ortools";
+}
 
 // Exit codes from iowa_redistrict.py:main()
 const EXIT_LEGAL = 0;
@@ -30,12 +83,22 @@ const mean = (xs) => (xs && xs.length ? xs.reduce((s, x) => s + x, 0) / xs.lengt
 
 export function checkEnvironment() {
   const problems = [];
-  if (!fs.existsSync(PYTHON)) {
-    problems.push(`python venv missing at ${PYTHON} — run: python3 -m venv .venv && .venv/bin/python -m pip install ortools geopandas matplotlib`);
+  if (!findPython()) {
+    problems.push(
+      `No Python with OR-Tools found. Looked in .venv and on PATH. Set one up with:  ${setupHint()}`
+    );
   }
   if (!fs.existsSync(SCRIPT)) problems.push(`generator missing at ${SCRIPT}`);
-  for (const f of ["iowa_counties.csv", "iowa_adjacency.json", "iowa_counties.gpkg"]) {
-    if (!fs.existsSync(path.join(DATA_DIR, f))) problems.push(`data file missing: files/${f}`);
+  // The solver needs only these three. geopandas/matplotlib are optional and
+  // used solely by --png, which the web UI does not ask for.
+  for (const f of ["iowa_counties.csv", "iowa_adjacency.json", "iowa_counties.geojson"]) {
+    if (!fs.existsSync(path.join(DATA_DIR, f))) {
+      problems.push(
+        f === "iowa_counties.geojson"
+          ? `files/iowa_counties.geojson missing — rebuild with: python files/export_geojson.py --datadir files`
+          : `data file missing: files/${f}`
+      );
+    }
   }
   return problems;
 }
@@ -333,10 +396,19 @@ export class RunManager {
     this._push(held);
 
     const t0 = Date.now();
+    const py = findPython();
+    if (!py) {
+      slot.status = "error";
+      slot.elapsedMs = 0;
+      this._push(held);
+      return Promise.resolve({ fatal: `No Python with OR-Tools found. ${setupHint()}` });
+    }
+
     return new Promise((resolve) => {
-      const child = spawn(PYTHON, args, {
+      const child = spawn(py.cmd, [...py.args, ...args], {
         cwd: REPO,
         env: { ...process.env, PYTHONUNBUFFERED: "1", MPLBACKEND: "Agg" },
+        windowsHide: true,
       });
       held.children.add(child);
 
@@ -364,7 +436,7 @@ export class RunManager {
         slot.elapsedMs = Date.now() - t0;
         this._append(held, slot.seed, `failed to launch python: ${err.message}`);
         this._push(held);
-        resolve({ fatal: `Could not launch ${PYTHON}: ${err.message}` });
+        resolve({ fatal: `Could not launch ${py.cmd}: ${err.message}` });
       });
 
       child.on("close", (code, signal) => {

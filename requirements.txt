@@ -1,0 +1,8 @@
+# The solver needs this and nothing else.
+ortools>=9.10
+
+# Optional, and only for `iowa_redistrict.py --png`, which renders a static
+# image of a map the web UI already draws. Installing these pulls in the
+# GDAL/GEOS/PROJ stack, which is the fragile part of the install on Windows.
+#   geopandas>=1.0
+#   matplotlib>=3.8

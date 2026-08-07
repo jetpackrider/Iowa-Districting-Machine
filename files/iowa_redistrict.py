@@ -820,38 +820,97 @@ def measure(ia: Iowa, plan: Plan, geo=None):
     st["lw_km"] = lw
     st["lw_total_km"] = sum(lw)
     # County areas and shared borders reconstruct the dissolved district exactly,
-    # so Polsby-Popper needs no geometry library and is always reported. Reock
-    # needs a minimum bounding circle, which does.
+    # so Polsby-Popper needs no geometry library and is always reported.
     st["polsby_popper"] = [plan.pp(d) for d in range(k)]
     if geo is not None:
-        import shapely
-        st["reock"] = []
-        for d in range(k):
-            g = geo.union_district(plan, d)
-            r = shapely.minimum_bounding_radius(g)
-            st["reock"].append(g.area / (math.pi * r * r) if r else 0.0)
+        st["reock"] = [geo.reock(plan, d) for d in range(k)]
     return st
 
 
+# --------------------------------------------------------------------------- #
+def _min_enclosing_circle(points, rng):
+    """Welzl's algorithm, expected linear time. Returns (cx, cy, radius)."""
+    def circle_two(a, b):
+        cx, cy = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+        return cx, cy, math.hypot(a[0] - cx, a[1] - cy)
+
+    def circle_three(a, b, c):
+        ax, ay, bx, by, cx_, cy_ = a[0], a[1], b[0], b[1], c[0], c[1]
+        d = 2.0 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
+        if abs(d) < 1e-12:
+            return None
+        ux = ((ax * ax + ay * ay) * (by - cy_) + (bx * bx + by * by) * (cy_ - ay)
+              + (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d
+        uy = ((ax * ax + ay * ay) * (cx_ - bx) + (bx * bx + by * by) * (ax - cx_)
+              + (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d
+        return ux, uy, math.hypot(ax - ux, ay - uy)
+
+    def inside(c, p):
+        return c is not None and math.hypot(p[0] - c[0], p[1] - c[1]) <= c[2] + 1e-7
+
+    pts = list({(round(x, 3), round(y, 3)) for x, y in points})
+    rng.shuffle(pts)
+    c = None
+    for i, p in enumerate(pts):
+        if inside(c, p):
+            continue
+        c = (p[0], p[1], 0.0)
+        for j, q in enumerate(pts[:i]):
+            if inside(c, q):
+                continue
+            c = circle_two(p, q)
+            for r in pts[:j]:
+                if inside(c, r):
+                    continue
+                cand = circle_three(p, q, r)
+                if cand is not None:
+                    c = cand
+    return c or (0.0, 0.0, 0.0)
+
+
 class Geo:
+    """County outlines, read from plain JSON.
+
+    Only Reock needs geometry now, and a minimum enclosing circle over the
+    district's vertices gives it exactly — the circle that bounds a polygon is
+    the one that bounds its vertices. Area comes from the county table, so this
+    file is never the source of a reported area or perimeter.
+    """
+
     def __init__(self, ia: Iowa, datadir):
-        import geopandas as gpd
-        gdf = gpd.read_file(os.path.join(datadir, "iowa_counties.gpkg"))
-        self.gdf = gdf.set_index("county").loc[ia.names].reset_index()
-        self.geoms = list(self.gdf.geometry)
+        with open(os.path.join(datadir, "iowa_counties.geojson")) as fh:
+            blob = json.load(fh)
+        by_name = {c["name"]: c["rings"] for c in blob["counties"]}
+        missing = [n for n in ia.names if n not in by_name]
+        if missing:
+            raise ValueError(f"geojson is missing {len(missing)} counties: "
+                             f"{', '.join(missing[:3])}...")
+        self.rings = [by_name[n] for n in ia.names]
+        self.bounds = blob.get("bounds")
+        self._rng = random.Random(12345)
 
-    def union_district(self, plan, d):
-        import shapely
-        return shapely.union_all([self.geoms[c] for c in plan.mem[d]])
+    def reock(self, plan: Plan, d):
+        pts = [p for c in plan.mem[d] for ring in self.rings[c] for p in ring]
+        if not pts:
+            return 0.0
+        _, _, r = _min_enclosing_circle(pts, self._rng)
+        if r <= 0:
+            return 0.0
+        # darea is km^2; the outlines are metres, so match units before dividing
+        return (plan.darea[d] * 1e6) / (math.pi * r * r)
 
 
-def draw(ia: Iowa, plan: Plan, geo: Geo, st, path, county_labels=True):
+def draw(ia: Iowa, plan: Plan, datadir, st, path, county_labels=True):
+    """Optional PNG. The web UI draws its own map from the county outlines, so
+    this is the only place geopandas and matplotlib are still needed."""
+    import geopandas as gpd
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     k = plan.k
-    gdf = geo.gdf.copy()
+    src = gpd.read_file(os.path.join(datadir, "iowa_counties.gpkg"))
+    gdf = src.set_index("county").loc[ia.names].reset_index()
     gdf["district"] = [plan.asg[c] + 1 for c in range(ia.n)]
     colors = [PALETTE[plan.asg[c] % len(PALETTE)] for c in range(ia.n)]
     dis = gdf.dissolve(by="district")
@@ -862,13 +921,14 @@ def draw(ia: Iowa, plan: Plan, geo: Geo, st, path, county_labels=True):
     gdf.boundary.plot(ax=ax, color="white", linewidth=0.7, zorder=3)
     dis.boundary.plot(ax=ax, color="#1a1a1a", linewidth=2.2, zorder=4)
 
+    geoms = list(gdf.geometry)
     if county_labels:
         for c in range(ia.n):
-            p = geo.geoms[c].centroid
+            p = geoms[c].centroid
             ax.annotate(ia.names[c], (p.x, p.y), ha="center", va="center",
                         fontsize=4.6, color="#2b2b2b", zorder=5)
     for d in range(k):
-        p = geo.union_district(plan, d).representative_point()
+        p = dis.loc[d + 1].geometry.representative_point()
         ax.annotate(f"{d + 1}\n{plan.dp[d]:,}", (p.x, p.y), ha="center", va="center",
                     fontsize=12.5, fontweight="bold", color="#111111", zorder=6,
                     bbox=dict(boxstyle="round,pad=0.34", fc="white", ec="#333333",
@@ -1125,7 +1185,13 @@ def main(argv=None):
     ap.add_argument("--datadir", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "data"))
     ap.add_argument("--outdir", default="out")
-    ap.add_argument("--no-map", action="store_true")
+    ap.add_argument("--png", action="store_true",
+                    help="also render a PNG of the map. Needs geopandas and "
+                         "matplotlib; everything else runs on ortools alone")
+    ap.add_argument("--no-map", action="store_true",
+                    help="skip the county outlines entirely, so Reock is not "
+                         "reported. Population and the Iowa Code tests are "
+                         "unaffected")
     ap.add_argument("--no-county-labels", action="store_true")
     args = ap.parse_args(argv)
     if args.workers <= 0:
@@ -1142,10 +1208,11 @@ def main(argv=None):
               f"or point --datadir at wherever you keep it.")
         return 3
     if not args.no_map and not os.path.exists(
-            os.path.join(args.datadir, "iowa_counties.gpkg")):
-        print(f"note: {args.datadir}/iowa_counties.gpkg is missing, so no map will\n"
-              f"be drawn. Populations, contiguity and the Iowa Code compactness\n"
-              f"tests all still work.\n")
+            os.path.join(args.datadir, "iowa_counties.geojson")):
+        print(f"note: {args.datadir}/iowa_counties.geojson is missing, so Reock\n"
+              f"will not be reported. Population, contiguity, Polsby-Popper and the\n"
+              f"Iowa Code compactness tests all still work. Rebuild it with:\n"
+              f"    python export_geojson.py --datadir {args.datadir}\n")
         args.no_map = True
 
     ia = Iowa(args.datadir)
@@ -1216,9 +1283,12 @@ def main(argv=None):
           f"(mean {sum(st['polsby_popper']) / k:.3f})")
     if ratchet_info is not None:
         acc = sum(1 for r in ratchet_info["rungs"] if r["accepted"])
-        print(f"ratchet            {acc} of {len(ratchet_info['rungs'])} rungs "
-              f"improved; shape cost {ratchet_info['start_cost']:.4f} -> "
-              f"{ratchet_info['final_cost']:.4f}")
+        sc, fc = ratchet_info["start_cost"], ratchet_info["final_cost"]
+        if sc is not None and fc is not None:
+            print(f"ratchet            {acc} of {len(ratchet_info['rungs'])} rungs "
+                  f"improved; shape cost {sc:.4f} -> {fc:.4f}")
+        else:
+            print(f"ratchet            phase 2 did not run — feasibility was not established")
         print(f"feasibility        {ratchet_info['feasibility']['verdict']}"
               f"{' (proved)' if ratchet_info['feasibility'].get('proved') else ''}")
         if ratchet_info.get("proof"):
@@ -1233,10 +1303,15 @@ def main(argv=None):
             fh.write(f"{ia.names[c]},{plan.asg[c] + 1},{ia.pop[c]}\n")
     json.dump(st, open(os.path.join(args.outdir, f"plan_{tag}.json"), "w"), indent=2)
     print(f"\nwrote {args.outdir}/plan_{tag}.csv")
-    if geo:
+    if args.png:
         png = os.path.join(args.outdir, f"plan_{tag}.png")
-        draw(ia, plan, geo, st, png, county_labels=not args.no_county_labels)
-        print(f"wrote {png}")
+        try:
+            draw(ia, plan, args.datadir, st, png,
+                 county_labels=not args.no_county_labels)
+            print(f"wrote {png}")
+        except ImportError as exc:
+            print(f"note: --png needs geopandas and matplotlib ({exc}). The CSV "
+                  f"and metrics were written; the web UI draws its own map.")
     return 0 if legal else 1
 
 

@@ -183,7 +183,7 @@ export default function App() {
           ) : null}
 
           <SeedStrip record={record} selectedSeed={shown?.seed ?? null} onSelect={setSelectedSeed} />
-          <MapCard record={record} seed={shown} />
+          <MapCard record={record} seed={shown} countyLabels={params.countyLabels} />
           <Metrics seed={shown} />
           <RatchetPanel seed={shown} />
           <LogPane log={log} running={running} />
