@@ -45,6 +45,26 @@ already solved by the CP-SAT repair stage, so the seeds are competing on shape.
 Because CP-SAT is configured with `num_workers = 1`, seeds scale cleanly across
 cores. Four at a time on an 8-core machine costs roughly the wall time of one.
 
+**Compactness ratchet** — the *Compactness ratchet* toggle switches the run to
+the three-phase pipeline: establish feasibility (escalating to an exact solver
+that can *prove* impossibility, not just fail to find a map), then tighten
+compactness over widening boundary neighbourhoods, then prove the result cannot
+be improved along its boundary.
+
+The slider under it runs from **whole plan** to **worst district**. It sets the
+exponent of a power mean over per-district Polsby-Popper: low tidies every
+district a little, high spends the entire budget on the ugliest one. That
+matters because §42.4(4) judges districts individually — three round districts
+and one snake fails on the snake.
+
+The ratchet wants a bigger time budget than a plain run; 300s and up is
+realistic, since each rung is an exact CP-SAT solve over a growing neighbourhood.
+*Prove optimality at every rung* adds one solve per rung and is slower again.
+
+Results appear in the **Ratchet** panel: the feasibility verdict (flagged
+`proved` when it is a real proof), the rung ladder with the cap and what each
+rung reached, and the final optimality verdict with its exact scope.
+
 **Live log** — stdout is streamed over SSE and tagged by seed, so the
 attempt-by-attempt progress from `generate()` shows up as it happens.
 

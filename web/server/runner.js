@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -62,7 +63,24 @@ export function normalizeParams(raw = {}) {
     seedCount: clamp(int(raw.seedCount, 1), 1, 12),
     countyLabels: raw.countyLabels !== false,
     concurrency: clamp(int(raw.concurrency, 4), 1, 8),
+    ratchet: raw.ratchet === true,
+    // exponent of the power mean over per-district Polsby-Popper:
+    // 1 = tidy the whole plan, high = fix the worst district
+    shapePower: clamp(num(raw.shapePower, 3), 1, 16),
+    proveEachRung: raw.proveEachRung === true,
   };
+}
+
+// CP-SAT threads for one seed process. Divided among concurrent seeds and
+// floored at 1, so a single-core machine behaves exactly as it did before.
+export function workersFor(concurrency) {
+  let cores = 1;
+  try {
+    cores = os.availableParallelism?.() ?? os.cpus().length ?? 1;
+  } catch {
+    cores = 1;
+  }
+  return Math.max(1, Math.floor(cores / Math.max(1, concurrency)));
 }
 
 function tagFor(p, seed) {
@@ -77,6 +95,7 @@ function derive(metrics) {
   if (!metrics) return null;
   const pp = metrics.polsby_popper || [];
   const reock = metrics.reock || [];
+  const r = metrics.ratchet || null;
   return {
     range: metrics.range,
     maxDev: metrics.max_dev,
@@ -87,6 +106,16 @@ function derive(metrics) {
     ppMin: pp.length ? Math.min(...pp) : null,
     reockMean: mean(reock),
     reockMin: reock.length ? Math.min(...reock) : null,
+    shapeCost: metrics.shape_cost ?? null,
+    shapePower: metrics.shape_power ?? null,
+    ratchet: r && {
+      rungs: r.rungs?.length ?? 0,
+      accepted: r.rungs?.filter((x) => x.accepted).length ?? 0,
+      startCost: r.start_cost ?? null,
+      finalCost: r.final_cost ?? null,
+      feasibility: r.feasibility ?? null,
+      proof: r.proof ?? null,
+    },
   };
 }
 
@@ -96,7 +125,11 @@ function pickBest(seeds) {
   if (!pool.length) return null;
   const sorted = [...pool].sort((a, b) => {
     if (legal.length) {
-      // compactness first, then perimeter as the tiebreak
+      // Rank on whatever the run was actually optimising. With the ratchet on
+      // that is shape_cost, which already encodes the whole-plan/worst-district
+      // slider; otherwise fall back to mean Polsby-Popper.
+      const ac = a.derived.shapeCost, bc = b.derived.shapeCost;
+      if (ac != null && bc != null && Math.abs(ac - bc) > 1e-12) return ac - bc;
       const d = (b.derived.ppMean ?? -1) - (a.derived.ppMean ?? -1);
       if (Math.abs(d) > 1e-12) return d;
       const dm = (b.derived.ppMin ?? -1) - (a.derived.ppMin ?? -1);
@@ -285,10 +318,15 @@ export class RunManager {
       "--time-limit", String(params.timeLimit),
       "--band-radius", String(params.bandRadius),
       "--seed", String(slot.seed),
+      "--workers", String(workersFor(params.concurrency)),
       "--datadir", DATA_DIR,
       "--outdir", dir,
     ];
     if (!params.countyLabels) args.push("--no-county-labels");
+    if (params.ratchet) {
+      args.push("--ratchet", "--shape-power", String(params.shapePower));
+      if (params.proveEachRung) args.push("--prove-each-rung");
+    }
 
     slot.status = "running";
     slot.startedAt = new Date().toISOString();

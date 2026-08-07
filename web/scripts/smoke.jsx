@@ -9,6 +9,7 @@ import ParamsPanel from "../src/components/ParamsPanel.jsx";
 import SeedStrip from "../src/components/SeedStrip.jsx";
 import MapCard from "../src/components/MapCard.jsx";
 import Metrics from "../src/components/Metrics.jsx";
+import RatchetPanel from "../src/components/RatchetPanel.jsx";
 import LogPane from "../src/components/LogPane.jsx";
 import HistorySidebar from "../src/components/HistorySidebar.jsx";
 import { summarize } from "../server/runner.js";
@@ -33,6 +34,10 @@ const best = record.seeds.find((s) => s.seed === record.bestSeed) ?? record.seed
 const log = JSON.parse(
   fs.readFileSync(path.join(OUT, record.id, "log.json"), "utf8")
 );
+// A seed from a ratchet run, if any exists, so the ladder renders with real data.
+const ratchetSeed = runs
+  .flatMap((r) => r.seeds ?? [])
+  .find((s) => s.metrics?.ratchet);
 
 const cases = [
   ["ParamsPanel", <ParamsPanel
@@ -48,6 +53,13 @@ const cases = [
   ["MapCard (empty)", <MapCard record={null} seed={null} />],
   ["Metrics", <Metrics seed={best} />],
   ["Metrics (no seed)", <Metrics seed={null} />],
+  ["RatchetPanel", <RatchetPanel seed={ratchetSeed ?? best} />],
+  ["RatchetPanel (no ratchet)", <RatchetPanel seed={best} />],
+  ["ParamsPanel (ratchet on)", <ParamsPanel
+    params={{ k: 4, maxDeviation: 100, deviationMode: "range", timeLimit: 360,
+              bandRadius: 1, seed: 1, seedCount: 2, countyLabels: true, concurrency: 4,
+              ratchet: true, shapePower: 3, proveEachRung: true }}
+    setParams={() => {}} onRun={() => {}} onCancel={() => {}} running={false} />],
   ["LogPane", <LogPane log={log} running={false} />],
   ["HistorySidebar", <HistorySidebar runs={runs.map(summarize)} currentId={record.id}
     onOpen={() => {}} onDelete={() => {}} />],

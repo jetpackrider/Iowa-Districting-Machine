@@ -32,7 +32,10 @@ export default function Metrics({ seed }) {
   const legal = seed.status === "legal";
   const withinOnePct = m.max_dev <= 0.01 * m.ideal;
   const order = Array.from({ length: k }, (_, i) => i).sort((a, b) => m.pops[b] - m.pops[a]);
+  // Polsby-Popper now comes from county areas and shared borders, so it is
+  // always present. Reock still needs a bounding circle from geopandas.
   const hasShape = Array.isArray(m.polsby_popper);
+  const hasReock = Array.isArray(m.reock);
 
   return (
     <section className="panel">
@@ -60,9 +63,9 @@ export default function Metrics({ seed }) {
           sub={`${int(d.maxDev)} people from ideal`}
         />
         <Tile
-          label="Polsby-Popper"
-          value={hasShape ? dec(d.ppMean) : "—"}
-          sub={hasShape ? `min ${dec(d.ppMin)} · higher is rounder` : "needs geopandas"}
+          label="Worst district"
+          value={hasShape ? dec(d.ppMin) : "—"}
+          sub={hasShape ? `Polsby-Popper · mean ${dec(d.ppMean)}` : "unavailable"}
         />
         <Tile
           label="Perimeter"
@@ -80,8 +83,8 @@ export default function Metrics({ seed }) {
             <th className="num">Dev from ideal</th>
             <th className="num">Counties</th>
             <th className="num">L−W km</th>
-            {hasShape ? <th className="num">Reock</th> : null}
             {hasShape ? <th className="num">Polsby-Popper</th> : null}
+            {hasReock ? <th className="num">Reock</th> : null}
           </tr>
         </thead>
         <tbody>
@@ -95,8 +98,12 @@ export default function Metrics({ seed }) {
               <td className="num">{signed(m.pops[i] - m.ideal)}</td>
               <td className="num">{m.counties[i]}</td>
               <td className="num">{dec(m.lw_km[i], 1)}</td>
-              {hasShape ? <td className="num">{dec(m.reock[i])}</td> : null}
-              {hasShape ? <td className="num">{dec(m.polsby_popper[i])}</td> : null}
+              {hasShape ? (
+                <td className={`num${m.polsby_popper[i] === d.ppMin ? " is-worst" : ""}`}>
+                  {dec(m.polsby_popper[i])}
+                </td>
+              ) : null}
+              {hasReock ? <td className="num">{dec(m.reock[i])}</td> : null}
             </tr>
           ))}
         </tbody>

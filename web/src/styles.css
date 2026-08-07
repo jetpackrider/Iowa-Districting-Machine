@@ -315,3 +315,47 @@ select { font-family: inherit; }
   .layout { grid-template-columns: minmax(0, 1fr); padding: 14px; }
   .params { position: static; max-height: none; }
 }
+
+/* ---------------------------------------------------------------- ratchet */
+
+.divider { height: 1px; background: var(--line); margin: 16px 0 14px; }
+
+.sub-block { padding-left: 10px; border-left: 2px solid var(--accent-soft); margin-bottom: 14px; }
+
+.note-warn { background: var(--warn-soft); border-left-color: #eddcc0; color: var(--warn); }
+
+input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0; }
+
+.slider-ends {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  margin: -6px 0 14px;
+}
+.slider-value { font: 600 11px var(--mono); color: var(--ink-2); }
+
+.verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 16px; }
+
+.verdict { padding: 11px 13px; border-radius: 9px; border: 1px solid; }
+.verdict-good { background: var(--good-soft); border-color: #cbe0d3; }
+.verdict-warn { background: var(--warn-soft); border-color: #eddcc0; }
+.verdict-bad { background: var(--bad-soft); border-color: #f0cfcb; }
+.verdict-head { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-3); }
+.verdict .proved { font-style: normal; font-size: 9px; padding: 1px 5px; border-radius: 999px; background: var(--good); color: #fff; letter-spacing: 0.04em; }
+.verdict strong { display: block; font-size: 14px; margin: 5px 0 4px; }
+.verdict-good strong { color: var(--good); }
+.verdict-warn strong { color: var(--warn); }
+.verdict-bad strong { color: var(--bad); }
+.verdict p { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
+
+.ladder-summary { font-size: 13px; color: var(--ink-2); margin-bottom: 10px; }
+.ladder-summary b { font-family: var(--mono); font-weight: 600; color: var(--ink); }
+.gain { color: var(--good); font-weight: 600; }
+
+.ladder tr.rung-no td { color: var(--ink-3); }
+.chip-muted { background: var(--page); color: var(--ink-3); border-color: var(--line); }
+
+.districts td.is-worst { color: var(--warn); font-weight: 600; }
+.chip-warn { background: var(--warn-soft); color: var(--warn); border-color: #eddcc0; }

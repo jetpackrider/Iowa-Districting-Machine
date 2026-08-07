@@ -3,6 +3,7 @@ import ParamsPanel from "./components/ParamsPanel.jsx";
 import SeedStrip from "./components/SeedStrip.jsx";
 import MapCard from "./components/MapCard.jsx";
 import Metrics from "./components/Metrics.jsx";
+import RatchetPanel from "./components/RatchetPanel.jsx";
 import LogPane from "./components/LogPane.jsx";
 import HistorySidebar from "./components/HistorySidebar.jsx";
 import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun } from "./api.js";
@@ -18,6 +19,9 @@ const DEFAULTS = {
   seedCount: 3,
   countyLabels: true,
   concurrency: 4,
+  ratchet: false,
+  shapePower: 3,
+  proveEachRung: false,
 };
 
 export default function App() {
@@ -181,6 +185,7 @@ export default function App() {
           <SeedStrip record={record} selectedSeed={shown?.seed ?? null} onSelect={setSelectedSeed} />
           <MapCard record={record} seed={shown} />
           <Metrics seed={shown} />
+          <RatchetPanel seed={shown} />
           <LogPane log={log} running={running} />
         </div>
 

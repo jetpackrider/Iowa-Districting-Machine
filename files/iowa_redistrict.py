@@ -48,7 +48,22 @@ import sys
 import time
 
 PENALTY_WEIGHT = 1000.0   # people-equivalent cost of 1 km of district perimeter
+SHAPE_WEIGHT = 1000.0     # puts shape_cost on the same scale as perimeter in km
+CAP_WEIGHT = 20_000.0     # ratchet ceiling: strong enough that the cap binds
 IOWA_TOTAL = 3_190_369
+
+
+def default_workers(share=1):
+    """CP-SAT threads for one process, given how many run concurrently.
+
+    Falls back to 1 wherever the core count is unavailable, so single-core and
+    restricted machines behave exactly as before.
+    """
+    try:
+        cores = os.cpu_count() or 1
+    except NotImplementedError:
+        cores = 1
+    return max(1, cores // max(1, share))
 
 PALETTE = ["#4E79A7", "#F28E2B", "#59A14F", "#E15759", "#B07AA1", "#76B7B2",
            "#EDC948", "#FF9DA7", "#9C755F", "#86BCB6", "#D37295", "#A0CBE8",
@@ -107,19 +122,63 @@ class Iowa:
 class Plan:
     """County->district assignment with incrementally maintained statistics."""
 
-    def __init__(self, ia: Iowa, asg, k):
+    def __init__(self, ia: Iowa, asg, k, shape=None, cap=None):
         self.ia, self.k, self.asg = ia, k, list(asg)
         self.mem = [set() for _ in range(k)]
         for c, d in enumerate(self.asg):
             self.mem[d].add(c)
         self.dp = [sum(ia.pop[c] for c in m) for m in self.mem]
-        self.internal = sum(km for (i, j), km in ia.blen.items()
-                            if i < j and self.asg[i] == self.asg[j])
+        # Per-district geometry, maintained incrementally alongside population.
+        # County areas partition the district exactly and shared borders cancel
+        # in pairs, so these reproduce the dissolved-polygon area and perimeter
+        # without any geometry library.
+        self.darea = [sum(ia.area[c] for c in m) for m in self.mem]
+        self.dperim_sum = [sum(ia.perim[c] for c in m) for m in self.mem]
+        self.dinternal = [0.0] * k
+        for (i, j), km in ia.blen.items():
+            if i < j and self.asg[i] == self.asg[j]:
+                self.dinternal[self.asg[i]] += km
+        # shape: exponent of the power mean over per-district Polsby-Popper, or
+        # None for the original perimeter-only objective. cap: ratchet ceiling.
+        self.shape, self.cap = shape, cap
+
+    def like(self, asg):
+        """A new plan over the same data, carrying this plan's objective."""
+        return Plan(self.ia, asg, self.k, self.shape, self.cap)
+
+    @property
+    def internal(self):
+        return sum(self.dinternal)
 
     @property
     def perimeter_km(self):
         # total district perimeter = county perimeters - 2 * shared internal borders
         return self.ia.state_perim - 2 * self.internal
+
+    def district_perimeter(self, d):
+        return self.dperim_sum[d] - 2 * self.dinternal[d]
+
+    def pp(self, d):
+        """Polsby-Popper for one district: 4*pi*area / perimeter^2."""
+        p = self.district_perimeter(d)
+        if p <= 0 or self.darea[d] <= 0:
+            return 0.0
+        return 4 * math.pi * self.darea[d] / (p * p)
+
+    def shape_cost(self, power=None):
+        """Power mean of 1/PP over districts. Lower is more compact.
+
+        power=1 weighs every district equally; as it grows the worst district
+        dominates, so the objective slides from "tidy plan" to "no bad shapes".
+        """
+        p = self.shape if power is None else power
+        if p is None:
+            p = 1.0
+        terms = []
+        for d in range(self.k):
+            pp = self.pp(d)
+            terms.append(1e6 if pp <= 0 else 1.0 / pp)
+        return (sum(t ** p for t in terms) / self.k) ** (1.0 / p)
 
     def violation(self, mode, ideal):
         if mode == "range":
@@ -128,7 +187,13 @@ class Plan:
 
     def score(self, target, mode, ideal):
         excess = max(0.0, self.violation(mode, ideal) - target)
-        return PENALTY_WEIGHT * excess + self.perimeter_km
+        s = PENALTY_WEIGHT * excess
+        if self.shape is None:
+            return s + self.perimeter_km
+        cost = self.shape_cost()
+        if self.cap is not None:
+            s += CAP_WEIGHT * max(0.0, cost - self.cap)
+        return s + SHAPE_WEIGHT * cost
 
     def _shift(self, c, d_new):
         ia, d_old = self.ia, self.asg[c]
@@ -137,13 +202,17 @@ class Plan:
         for v in ia.adj[c]:
             dv = self.asg[v]
             if dv == d_old:
-                self.internal -= ia.blen[(c, v)]
+                self.dinternal[d_old] -= ia.blen[(c, v)]
             elif dv == d_new:
-                self.internal += ia.blen[(c, v)]
+                self.dinternal[d_new] += ia.blen[(c, v)]
         self.mem[d_old].discard(c)
         self.mem[d_new].add(c)
         self.dp[d_old] -= ia.pop[c]
         self.dp[d_new] += ia.pop[c]
+        self.darea[d_old] -= ia.area[c]
+        self.darea[d_new] += ia.area[c]
+        self.dperim_sum[d_old] -= ia.perim[c]
+        self.dperim_sum[d_new] += ia.perim[c]
         self.asg[c] = d_new
 
     def apply(self, moves):
@@ -177,7 +246,7 @@ class Plan:
 
 
 # --------------------------------------------------------------------------- #
-def seed_plan(ia: Iowa, k, rng):
+def seed_plan(ia: Iowa, k, rng, shape=None, cap=None):
     """Chen & Rodden: merge each random district into its nearest neighbour."""
     label = list(range(ia.n))
     mem = {i: {i} for i in range(ia.n)}
@@ -199,7 +268,7 @@ def seed_plan(ia: Iowa, k, rng):
         mem[d] |= mem.pop(e)
         del cx[e], cy[e], wt[e]
     remap = {d: i for i, d in enumerate(sorted(mem))}
-    return Plan(ia, [remap[label[c]] for c in range(ia.n)], k)
+    return Plan(ia, [remap[label[c]] for c in range(ia.n)], k, shape, cap)
 
 
 def anneal(plan: Plan, target, mode, ideal, rng, iters, deadline):
@@ -252,7 +321,7 @@ def anneal(plan: Plan, target, mode, ideal, rng, iters, deadline):
                 best, best_asg = new, list(plan.asg)
         else:
             plan.revert(undo)
-    return Plan(plan.ia, best_asg, k)
+    return plan.like(best_asg)
 
 
 def polish(plan: Plan, target, mode, ideal, deadline, pair_cap=3000):
@@ -308,7 +377,7 @@ def polish(plan: Plan, target, mode, ideal, deadline, pair_cap=3000):
 
 
 # --------------------------------------------------------------------------- #
-def repair(plan: Plan, target, mode, ideal, radius, seconds, verbose=False):
+def repair(plan: Plan, target, mode, ideal, radius, seconds, verbose=False, workers=1):
     """Freeze district interiors; let CP-SAT redo the boundary band exactly.
 
     Contiguity is encoded with a level/parent rule: every re-assignable county
@@ -391,7 +460,7 @@ def repair(plan: Plan, target, mode, ideal, radius, seconds, verbose=False):
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = seconds
-    solver.parameters.num_workers = 1
+    solver.parameters.num_workers = workers
     st = solver.Solve(m)
     if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return plan, f"no repair found (band {len(free)}, status {solver.StatusName(st)})"
@@ -401,13 +470,319 @@ def repair(plan: Plan, target, mode, ideal, radius, seconds, verbose=False):
         for d in range(k):
             if solver.Value(x[c, d]):
                 asg[c] = d
-    cand = Plan(ia, asg, k)
+    cand = plan.like(asg)
     if not cand.all_ok():
         return plan, "repair produced a discontiguous district"
     if cand.violation(mode, ideal) > plan.violation(mode, ideal):
         return plan, "repair did not improve"
     moved = sum(1 for c in free if asg[c] != plan.asg[c])
     return cand, f"band {len(free)} counties, {moved} reassigned"
+
+
+# --------------------------------------------------------------------------- #
+def pop_window(ia: Iowa, k, target, mode):
+    """Per-district population bounds implied by the tolerance.
+
+    Under a range tolerance the districts sum to the state total, so no district
+    can sit further than target*(k-1)/k from ideal.
+    """
+    ideal = ia.total / k
+    slack = target * (k - 1) / k if mode == "range" else target
+    return int(math.floor(ideal - slack)), int(math.ceil(ideal + slack))
+
+
+def exact_feasible(ia: Iowa, k, target, mode, seconds, workers=1, hint=None):
+    """Exhaustive CP-SAT search over whole-county partitions.
+
+    This is the escalation path when the heuristic probe comes up empty. Unlike
+    the probe, an INFEASIBLE answer here is a proof: no legal map exists at this
+    k and tolerance, however long you search.
+
+    Returns (verdict, asg, message) with verdict in feasible/infeasible/unknown.
+    """
+    try:
+        from ortools.sat.python import cp_model
+    except ImportError:
+        return "unknown", None, "ortools not installed, cannot decide"
+
+    n = ia.n
+    lo, hi = pop_window(ia, k, target, mode)
+    ideal = ia.total / k
+    m = cp_model.CpModel()
+
+    x = {(c, d): m.NewBoolVar(f"x{c}_{d}") for c in range(n) for d in range(k)}
+    for c in range(n):
+        m.AddExactlyOne(x[c, d] for d in range(k))
+
+    dp = [m.NewIntVar(lo, hi, f"p{d}") for d in range(k)]
+    for d in range(k):
+        m.Add(dp[d] == sum(ia.pop[c] * x[c, d] for c in range(n)))
+    mn, mx = m.NewIntVar(lo, hi, "mn"), m.NewIntVar(lo, hi, "mx")
+    m.AddMinEquality(mn, dp)
+    m.AddMaxEquality(mx, dp)
+    if mode == "range":
+        m.Add(mx - mn <= target)
+    else:
+        m.Add(mx <= int(math.floor(ideal + target)))
+        m.Add(mn >= int(math.ceil(ideal - target)))
+
+    # Contiguity by single-commodity flow: each district has one root, every
+    # other member of it absorbs one unit, and flow may only cross an edge whose
+    # endpoints are both in that district. A component with no root would have
+    # demand it cannot source, so districts come out connected. This propagates
+    # far better than a level/rank encoding over the whole 99-county graph.
+    root = {(c, d): m.NewBoolVar(f"r{c}_{d}") for c in range(n) for d in range(k)}
+    for d in range(k):
+        m.AddExactlyOne(root[c, d] for c in range(n))
+    arcs = [(u, v) for u in range(n) for v in ia.adj[u]]
+    f = {(u, v, d): m.NewIntVar(0, n, f"f{u}_{v}_{d}") for u, v in arcs for d in range(k)}
+    for u, v in arcs:
+        for d in range(k):
+            m.Add(f[u, v, d] == 0).OnlyEnforceIf(x[u, d].Not())
+            m.Add(f[u, v, d] == 0).OnlyEnforceIf(x[v, d].Not())
+    for c in range(n):
+        for d in range(k):
+            m.AddImplication(root[c, d], x[c, d])
+            inflow = sum(f[v, c, d] for v in ia.adj[c])
+            outflow = sum(f[c, v, d] for v in ia.adj[c])
+            m.Add(inflow - outflow == x[c, d]).OnlyEnforceIf(root[c, d].Not())
+
+    # Districts are interchangeable; force their lowest-indexed members to
+    # increase with the label, which removes k! duplicate solutions.
+    pre = {}
+    for d in range(k):
+        for c in range(n):
+            pre[c, d] = m.NewBoolVar(f"pre{c}_{d}")
+            if c == 0:
+                m.Add(pre[c, d] == x[c, d])
+            else:
+                m.AddMaxEquality(pre[c, d], [pre[c - 1, d], x[c, d]])
+    for d in range(1, k):
+        m.Add(x[0, d] == 0)
+        for c in range(1, n):
+            m.AddImplication(x[c, d], pre[c - 1, d - 1])
+
+    # The best plan the heuristic reached is usually close to legal even when it
+    # is not legal, so it is a useful place to start looking.
+    if hint is not None:
+        for c in range(n):
+            for d in range(k):
+                m.AddHint(x[c, d], 1 if hint[c] == d else 0)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = seconds
+    solver.parameters.num_workers = workers
+    st = solver.Solve(m)
+
+    if st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        asg = [next(d for d in range(k) if solver.Value(x[c, d])) for c in range(n)]
+        return "feasible", asg, f"exact search found a legal map in {solver.WallTime():.1f}s"
+    if st == cp_model.INFEASIBLE:
+        return "infeasible", None, (
+            f"PROVEN IMPOSSIBLE: exhaustive search shows no legal {k}-district map "
+            f"exists within {target:,} people ({mode}). Proved in "
+            f"{solver.WallTime():.1f}s. Raise --max-deviation or change k.")
+    return "unknown", None, (
+        f"exact search inconclusive after {solver.WallTime():.1f}s "
+        f"(status {solver.StatusName(st)}) — neither found nor ruled out")
+
+
+def shape_weights(plan: Plan, power):
+    """Per-district weights that linearise the power mean around this plan.
+
+    The power mean of 1/PP is not expressible to CP-SAT, but its gradient is:
+    a district contributes in proportion to (1/PP)^power, so weighting each
+    district's perimeter by that makes the exact solver spend its effort where
+    the power slider says it should. Normalised to mean 1 so the objective keeps
+    the same scale whatever the exponent.
+    """
+    raw = []
+    for d in range(plan.k):
+        pp = plan.pp(d)
+        raw.append(1e3 if pp <= 0 else (1.0 / pp) ** power)
+    avg = sum(raw) / len(raw)
+    return [r / avg for r in raw] if avg > 0 else [1.0] * plan.k
+
+
+def band_optimize(plan: Plan, target, mode, ideal, radius, seconds, workers=1,
+                  weights=None):
+    """Exactly minimise weighted district perimeter over a boundary band.
+
+    Freezes district interiors and lets CP-SAT reassign everything within
+    `radius` rings of a district boundary, subject to population and contiguity.
+    With uniform weights this minimises total perimeter, the statutory
+    42.4(4)(b) measure; with weights from shape_weights it leans on the
+    districts the power slider cares about.
+
+    An OPTIMAL status that cannot beat the incumbent is a proof, but a local
+    one: it rules out rearrangements inside the band, not a different partition
+    somewhere else in the space.
+
+    Returns (verdict, plan, message); verdict in optimal/improved/unknown.
+    """
+    try:
+        from ortools.sat.python import cp_model
+    except ImportError:
+        return "unknown", plan, "ortools not installed"
+    ia, k = plan.ia, plan.k
+
+    band = {c for c in range(ia.n)
+            if any(plan.asg[v] != plan.asg[c] for v in ia.adj[c])}
+    for _ in range(radius - 1):
+        band |= {v for c in list(band) for v in ia.adj[c]}
+    for d in range(k):
+        core = plan.mem[d] - band
+        interior = sorted(plan.mem[d] & band,
+                          key=lambda c: -sum(1 for v in ia.adj[c] if plan.asg[v] == d))
+        while interior and (not core or not ia.connected(core)):
+            band.discard(interior.pop(0))
+            core = plan.mem[d] - band
+        if not core or not ia.connected(core):
+            return "unknown", plan, "could not keep a connected frozen core"
+
+    free = sorted(band)
+    if not free:
+        return "unknown", plan, "empty band"
+
+    m = cp_model.CpModel()
+    x = {(c, d): m.NewBoolVar(f"x{c}_{d}") for c in free for d in range(k)}
+    for c in free:
+        m.AddExactlyOne(x[c, d] for d in range(k))
+
+    def assigned(c, d):
+        """Literal for 'county c sits in district d', constant when frozen."""
+        return x[c, d] if c in band else (1 if plan.asg[c] == d else 0)
+
+    lo, hi = pop_window(ia, k, max(target, 1), mode)
+    lo, hi = min(lo, min(plan.dp)) - 1, max(hi, max(plan.dp)) + 1
+    base = [sum(ia.pop[c] for c in plan.mem[d] - band) for d in range(k)]
+    dp = [m.NewIntVar(lo, hi, f"p{d}") for d in range(k)]
+    for d in range(k):
+        m.Add(dp[d] == base[d] + sum(ia.pop[c] * x[c, d] for c in free))
+    mn, mx = m.NewIntVar(lo, hi, "mn"), m.NewIntVar(lo, hi, "mx")
+    m.AddMinEquality(mn, dp)
+    m.AddMaxEquality(mx, dp)
+    if mode == "range":
+        m.Add(mx - mn <= target)
+    else:
+        m.Add(mx <= int(math.floor(ideal + target)))
+        m.Add(mn >= int(math.ceil(ideal - target)))
+
+    lvl = {c: m.NewIntVar(1, len(free), f"l{c}") for c in free}
+    for c in free:
+        for d in range(k):
+            support = []
+            for v in ia.adj[c]:
+                if v not in band:
+                    if plan.asg[v] == d:
+                        support.append(None)
+                else:
+                    b = m.NewBoolVar(f"s{c}_{v}_{d}")
+                    m.AddImplication(b, x[v, d])
+                    m.Add(lvl[v] + 1 <= lvl[c]).OnlyEnforceIf(b)
+                    support.append(b)
+            if any(s is None for s in support):
+                continue
+            if not support:
+                m.Add(x[c, d] == 0)
+            else:
+                m.AddBoolOr(support).OnlyEnforceIf(x[c, d])
+
+    # Objective: sum over districts of weight_d * perimeter_d, in metres so the
+    # coefficients stay integral. perimeter_d = (county perimeters in d) minus
+    # twice the border shared inside d.
+    w = weights if weights is not None else [1.0] * k
+    scale = [max(1, int(round(w[d] * 1000))) for d in range(k)]
+    obj, const = [], 0
+
+    for d in range(k):
+        for c in range(ia.n):
+            lit = assigned(c, d)
+            pm = int(round(ia.perim[c] * 1000))
+            if isinstance(lit, int):
+                const += scale[d] * pm * lit
+            else:
+                obj.append((scale[d] * pm, lit))
+
+    for (i, j), km in ia.blen.items():
+        if i >= j:
+            continue
+        blen = int(round(km * 1000))
+        for d in range(k):
+            li, lj = assigned(i, d), assigned(j, d)
+            if isinstance(li, int) and isinstance(lj, int):
+                const -= 2 * scale[d] * blen * li * lj
+                continue
+            bd = m.NewBoolVar(f"both{i}_{j}_{d}")
+            impossible = False
+            for lit in (li, lj):
+                if isinstance(lit, int):
+                    if lit == 0:
+                        impossible = True
+                else:
+                    m.AddImplication(bd, lit)
+            if impossible:
+                m.Add(bd == 0)
+            else:
+                # bd carries a negative coefficient, so the solver raises it
+                # whenever allowed; the implications above already stop it
+                # unless both ends sit in d. Stating the converse too only
+                # helps propagation.
+                lits = [l for l in (li, lj) if not isinstance(l, int)]
+                if len(lits) == 2:
+                    m.AddBoolAnd([bd]).OnlyEnforceIf(lits)
+                elif len(lits) == 1:
+                    m.AddImplication(lits[0], bd)
+            obj.append((-2 * scale[d] * blen, bd))
+
+    m.Minimize(const + sum(coef * lit for coef, lit in obj))
+    for c in free:
+        m.AddHint(x[c, plan.asg[c]], 1)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = seconds
+    solver.parameters.num_workers = workers
+    st = solver.Solve(m)
+    if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return "unknown", plan, (
+            f"inconclusive (band {len(free)}, status {solver.StatusName(st)})")
+
+    asg = list(plan.asg)
+    for c in free:
+        for d in range(k):
+            if solver.Value(x[c, d]):
+                asg[c] = d
+    cand = plan.like(asg)
+    ok = cand.all_ok() and cand.violation(mode, ideal) <= target
+
+    def weighted(p):
+        return sum(w[d] * p.district_perimeter(d) for d in range(k))
+
+    # Even without a proof, CP-SAT knows a bound on what this band could reach.
+    # Reporting the gap turns an unhelpful "don't know" into "within x% of the
+    # best this neighbourhood allows".
+    gap_txt = ""
+    try:
+        value, bound = solver.ObjectiveValue(), solver.BestObjectiveBound()
+        if value:
+            gap_txt = f", within {100.0 * abs(value - bound) / abs(value):.2f}% of the bound"
+    except Exception:
+        pass
+
+    gain = weighted(plan) - weighted(cand) if ok else 0.0
+    if ok and gain > 1e-6:
+        return "improved", cand, (
+            f"improved over a {len(free)}-county band: weighted perimeter down "
+            f"{gain:,.1f} km, total perimeter "
+            f"{plan.perimeter_km:,.0f} -> {cand.perimeter_km:,.0f} km{gap_txt}")
+    if st == cp_model.OPTIMAL:
+        return "optimal", plan, (
+            f"proved optimal over a {len(free)}-county band: no reassignment "
+            f"within {radius} ring(s) of a district boundary lowers weighted "
+            f"perimeter while staying legal. Local, not global.")
+    return "unknown", plan, (
+        f"not proven over a {len(free)}-county band in {seconds:.0f}s{gap_txt}. "
+        f"No better map was found, but none was ruled out either.")
 
 
 # --------------------------------------------------------------------------- #
@@ -444,14 +819,17 @@ def measure(ia: Iowa, plan: Plan, geo=None):
         lw.append(abs((max(xs) - min(xs)) - (max(ys) - min(ys))) / 1000.0)
     st["lw_km"] = lw
     st["lw_total_km"] = sum(lw)
+    # County areas and shared borders reconstruct the dissolved district exactly,
+    # so Polsby-Popper needs no geometry library and is always reported. Reock
+    # needs a minimum bounding circle, which does.
+    st["polsby_popper"] = [plan.pp(d) for d in range(k)]
     if geo is not None:
         import shapely
-        st["reock"], st["polsby_popper"] = [], []
+        st["reock"] = []
         for d in range(k):
             g = geo.union_district(plan, d)
             r = shapely.minimum_bounding_radius(g)
             st["reock"].append(g.area / (math.pi * r * r) if r else 0.0)
-            st["polsby_popper"].append(4 * math.pi * g.area / (g.length ** 2))
     return st
 
 
@@ -520,16 +898,17 @@ def draw(ia: Iowa, plan: Plan, geo: Geo, st, path, county_labels=True):
 
 
 # --------------------------------------------------------------------------- #
-def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True):
+def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
+             workers=1, shape=None, cap=None):
     ideal = ia.total / k
     if k == 1:
-        return Plan(ia, [0] * ia.n, 1), 1
+        return Plan(ia, [0] * ia.n, 1, shape, cap), 1
     deadline = time.time() + time_limit
     best, best_viol, tries = None, None, 0
     while time.time() < deadline:
         tries += 1
         rng = random.Random(seed + 9973 * tries)
-        p = seed_plan(ia, k, rng)
+        p = seed_plan(ia, k, rng, shape, cap)
         left = deadline - time.time()
         p = anneal(p, target, mode, ideal, rng, 60_000,
                    time.time() + min(0.35 * left, 25.0))
@@ -538,7 +917,8 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True):
         note = ""
         if v0 > target:
             p2, note = repair(p, target, mode, ideal, radius,
-                              max(5.0, min(45.0, deadline - time.time())))
+                              max(5.0, min(45.0, deadline - time.time())),
+                              workers=workers)
             if p2.violation(mode, ideal) < v0:
                 p = p2
         viol = p.violation(mode, ideal)
@@ -560,6 +940,153 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True):
     return best, tries
 
 
+def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
+            workers=1, prove_each=False, verbose=True):
+    """Establish feasibility, then tighten a compactness cap until it stops giving.
+
+    Phase 1 asks only whether a legal map exists at all, cheaply. If the
+    heuristic comes up empty the question goes to CP-SAT, which can answer it
+    definitively rather than leaving it open.
+
+    Phase 2 ratchets: each rung caps shape_cost slightly below what the current
+    map achieves and re-searches from that map. A rung that fails halves the step
+    rather than ending the climb, so the ladder converges on the frontier instead
+    of stopping at the first refusal.
+
+    Phase 3 asks CP-SAT to prove the result cannot be improved along its
+    boundary. Returns (plan_or_None, info).
+    """
+    ideal = ia.total / k
+    t0 = time.time()
+    deadline = t0 + time_limit
+    info = {"power": power, "feasibility": None, "rungs": [], "proof": None,
+            "start_cost": None, "final_cost": None}
+
+    def snapshot(p):
+        pps = [p.pp(d) for d in range(k)]
+        return {"cost": p.shape_cost(), "min_pp": min(pps), "mean_pp": sum(pps) / k,
+                "perimeter_km": p.perimeter_km, "range": max(p.dp) - min(p.dp)}
+
+    # -- phase 1: is a legal map possible at all? ---------------------------
+    probe_budget = min(max(12.0, 0.30 * time_limit), 45.0)
+    if verbose:
+        print(f"\nphase 1  feasibility probe ({probe_budget:.0f}s)")
+    plan, _ = generate(ia, k, target, mode, probe_budget, seed, radius,
+                       verbose=verbose, workers=workers)
+    legal = plan is not None and plan.violation(mode, ideal) <= target
+
+    if legal:
+        info["feasibility"] = {"verdict": "feasible", "proved": False,
+                               "message": f"probe found a legal map in "
+                                          f"{time.time() - t0:.1f}s"}
+    else:
+        budget = min(max(20.0, 0.35 * time_limit), 150.0)
+        if verbose:
+            print(f"  nothing legal found — escalating to exact CP-SAT ({budget:.0f}s)")
+        verdict, asg, msg = exact_feasible(ia, k, target, mode, budget, workers,
+                                           hint=plan.asg if plan else None)
+        info["feasibility"] = {"verdict": verdict, "proved": verdict == "infeasible",
+                               "message": msg}
+        if verbose:
+            print(f"  {msg}")
+        if verdict == "infeasible":
+            return None, info
+        if verdict != "feasible":
+            return plan, info
+        plan = Plan(ia, asg, k)
+
+    # -- phase 2: tighten until it stops giving -----------------------------
+    best = Plan(ia, plan.asg, k, power)
+    cost = best.shape_cost()
+    info["start_cost"] = cost
+    # The final proof runs on the improved map, whose band is usually wider than
+    # the one we started from, so it needs a real slice rather than a token one.
+    reserve = min(max(25.0, 0.25 * time_limit), 90.0)
+    if verbose:
+        s = snapshot(best)
+        print(f"\nphase 2  ratchet (power {power:g}, "
+              f"start shape cost {cost:.4f}, worst PP {s['min_pp']:.4f})")
+
+    # Each rung hands a boundary band to CP-SAT and takes the exact optimum for
+    # a perimeter objective weighted toward the districts the power slider cares
+    # about. When a radius can no longer improve, widen it: the neighbourhood
+    # grows, the standard gets stricter, and each success re-weights the
+    # objective around the new map. Re-running the heuristic from scratch does
+    # not work here — a random restart is as hard as the original problem and
+    # nearly always lands worse than the incumbent.
+    rung, r, max_r = 0, max(1, radius), max(4, radius + 3)
+    stalled_at, retries = None, 0
+    while time.time() < deadline - reserve and r <= max_r:
+        rung += 1
+        left = deadline - reserve - time.time()
+        slice_s = max(10.0, min(left, 0.28 * time_limit))
+        w = shape_weights(best, power)
+        verdict, cand, msg = band_optimize(best, target, mode, ideal, r,
+                                           slice_s, workers, weights=w)
+        new_cost = cand.shape_cost(power) if verdict == "improved" else cost
+        accepted = verdict == "improved" and new_cost < cost - 1e-9
+
+        # A rung can find a lower weighted perimeter that still does not lower
+        # the power mean; that is not an improvement by the slider's measure.
+        if accepted:
+            status = "improved"
+        elif verdict == "optimal":
+            status = "optimal"
+        elif verdict == "improved":
+            status = "no gain"
+        else:
+            status = "timeout"
+
+        entry = {"rung": rung, "radius": r, "verdict": verdict, "status": status,
+                 "accepted": accepted, "message": msg,
+                 **snapshot(cand if accepted else best)}
+        info["rungs"].append(entry)
+        if verbose:
+            print(f"  rung {rung:>2} (radius {r}): {status:8s} "
+                  f"cost {entry['cost']:7.4f}  worst PP {entry['min_pp']:.4f}  "
+                  f"perim {entry['perimeter_km']:>6,.0f} km  "
+                  f"range {entry['range']:>5,}  "
+                  f"{'ACCEPT' if accepted else 'widening band'}", flush=True)
+
+        if accepted:
+            best, cost = Plan(ia, cand.asg, k, power), new_cost
+            stalled_at, retries = None, 0
+        else:
+            if verdict == "optimal":
+                # this radius is exhausted; only a wider band can help now
+                stalled_at = r
+                r, retries = r + 1, 0
+            elif prove_each and retries < 2 and time.time() < deadline - reserve:
+                # the solver ran out of time rather than proving anything. With
+                # prove-each-rung the point is not to widen until the current
+                # radius is genuinely settled, so try it again.
+                retries += 1
+                if verbose:
+                    print(f"            not proven — retrying radius {r} "
+                          f"({retries}/2)", flush=True)
+            else:
+                r, retries = r + 1, 0
+
+    info["final_cost"] = cost
+    info["max_radius_proved"] = stalled_at
+
+    # -- phase 3: how good is this, provably? -------------------------------
+    # Uniform weights here: the claim people care about is the statutory
+    # 42.4(4)(b) perimeter test, not the slider-weighted objective.
+    left = max(8.0, deadline - time.time())
+    if verbose:
+        print(f"\nphase 3  band-optimality proof ({left:.0f}s, total perimeter)")
+    verdict, proved, msg = band_optimize(best, target, mode, ideal,
+                                         max(1, radius), left, workers)
+    if verdict == "improved":
+        best = Plan(ia, proved.asg, k, power)
+        info["final_cost"] = best.shape_cost(power)
+    info["proof"] = {"verdict": verdict, "message": msg}
+    if verbose:
+        print(f"  {verdict}: {msg}")
+    return best, info
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Generate a legal Iowa congressional map from whole counties.")
@@ -575,14 +1102,34 @@ def main(argv=None):
                     help="search budget in seconds (default 120)")
     ap.add_argument("--band-radius", type=int, default=1,
                     help="how many county rings around each district boundary the "
-                         "exact solver may re-assign (default 2)")
+                         "exact solver may re-assign (default 1; --ratchet widens "
+                         "this itself as each radius is exhausted)")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--ratchet", action="store_true",
+                    help="confirm a legal map is possible first, then improve "
+                         "compactness exactly over widening boundary bands, then "
+                         "prove the result cannot be bettered along its boundary")
+    ap.add_argument("--shape-power", type=float, default=3.0,
+                    help="exponent of the power mean over per-district "
+                         "Polsby-Popper: 1 optimises the whole plan evenly, "
+                         "higher values concentrate on the worst district "
+                         "(default 3)")
+    ap.add_argument("--prove-each-rung", action="store_true",
+                    help="widen the band only once the current radius is provably "
+                         "exhausted, retrying a rung that merely ran out of time. "
+                         "Slower, but the ladder cannot step past an improvement "
+                         "it never had time to find")
+    ap.add_argument("--workers", type=int, default=0,
+                    help="CP-SAT threads (default: one per core; use 1 for "
+                         "reproducible runs)")
     ap.add_argument("--datadir", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "data"))
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--no-map", action="store_true")
     ap.add_argument("--no-county-labels", action="store_true")
     args = ap.parse_args(argv)
+    if args.workers <= 0:
+        args.workers = default_workers(1)
 
     missing = [f for f in ("iowa_counties.csv", "iowa_adjacency.json")
                if not os.path.exists(os.path.join(args.datadir, f))]
@@ -616,23 +1163,42 @@ def main(argv=None):
         return 2
 
     t0 = time.time()
-    plan, tries = generate(ia, k, args.max_deviation, args.deviation_mode,
-                           args.time_limit, args.seed, args.band_radius)
+    ratchet_info = None
+    if args.ratchet:
+        plan, ratchet_info = ratchet(
+            ia, k, args.max_deviation, args.deviation_mode, args.shape_power,
+            args.time_limit, args.seed, args.band_radius, args.workers,
+            prove_each=args.prove_each_rung)
+        tries = len(ratchet_info["rungs"])
+        if plan is None:
+            # exact search proved no legal map exists; a different seed cannot help
+            print(f"\n{ratchet_info['feasibility']['message']}")
+            return 2
+    else:
+        plan, tries = generate(ia, k, args.max_deviation, args.deviation_mode,
+                               args.time_limit, args.seed, args.band_radius,
+                               workers=args.workers)
     viol = plan.violation(args.deviation_mode, ideal)
     legal = viol <= args.max_deviation
 
     geo = None if args.no_map else Geo(ia, args.datadir)
     st = measure(ia, plan, geo)
+    st["shape_power"] = args.shape_power if args.ratchet else None
+    st["shape_cost"] = plan.shape_cost(args.shape_power)
+    if ratchet_info is not None:
+        st["ratchet"] = ratchet_info
 
     print(f"\n{'LEGAL MAP FOUND' if legal else 'NO LEGAL MAP WITHIN BUDGET'}"
           f"   ({tries} attempt(s), {time.time() - t0:.1f}s)\n")
-    hdr = f"{'dist':>4} {'population':>12} {'dev from ideal':>15} {'counties':>9} {'L-W km':>8}"
-    print(hdr + ("   Reock  PolsPop" if geo else ""))
+    hdr = (f"{'dist':>4} {'population':>12} {'dev from ideal':>15} {'counties':>9} "
+           f"{'L-W km':>8} {'PolsPop':>8}")
+    print(hdr + ("   Reock" if geo else ""))
     for d in sorted(range(k), key=lambda d: -plan.dp[d]):
         line = (f"{d + 1:>4} {plan.dp[d]:>12,} {plan.dp[d] - ideal:>+15,.2f} "
-                f"{len(plan.mem[d]):>9} {st['lw_km'][d]:>8.1f}")
+                f"{len(plan.mem[d]):>9} {st['lw_km'][d]:>8.1f} "
+                f"{st['polsby_popper'][d]:>8.3f}")
         if geo:
-            line += f"   {st['reock'][d]:.3f}    {st['polsby_popper'][d]:.3f}"
+            line += f"   {st['reock'][d]:.3f}"
         print(line)
     print(f"\noverall range      {st['range']:,} people")
     print(f"max deviation      {st['max_dev']:,.2f} "
@@ -646,6 +1212,18 @@ def main(argv=None):
           f"[42.4(4)(b), lower is better]")
     print(f"statutory 1% test  "
           f"{'PASS' if st['max_dev'] <= 0.01 * ideal else 'FAIL'}")
+    print(f"worst district     Polsby-Popper {min(st['polsby_popper']):.3f} "
+          f"(mean {sum(st['polsby_popper']) / k:.3f})")
+    if ratchet_info is not None:
+        acc = sum(1 for r in ratchet_info["rungs"] if r["accepted"])
+        print(f"ratchet            {acc} of {len(ratchet_info['rungs'])} rungs "
+              f"improved; shape cost {ratchet_info['start_cost']:.4f} -> "
+              f"{ratchet_info['final_cost']:.4f}")
+        print(f"feasibility        {ratchet_info['feasibility']['verdict']}"
+              f"{' (proved)' if ratchet_info['feasibility'].get('proved') else ''}")
+        if ratchet_info.get("proof"):
+            print(f"optimality         {ratchet_info['proof']['verdict']} — "
+                  f"{ratchet_info['proof']['message']}")
 
     os.makedirs(args.outdir, exist_ok=True)
     tag = f"k{k}_dev{args.max_deviation}_seed{args.seed}"

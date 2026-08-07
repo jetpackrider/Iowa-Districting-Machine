@@ -1,5 +1,13 @@
 import { IOWA_TOTAL, preflight, int } from "../format.js";
 
+// The power-mean exponent is not self-explanatory; say what it does instead.
+function shapeLabel(p) {
+  if (p <= 1.5) return "every district evenly";
+  if (p <= 4) return "balanced";
+  if (p <= 9) return "mostly the worst district";
+  return "the worst district only";
+}
+
 function Field({ label, hint, children }) {
   return (
     <label className="field">
@@ -120,7 +128,59 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         </p>
       ) : null}
 
-      <Field label="Parallel processes" hint="CP-SAT runs single-threaded; 8 cores available">
+      <div className="divider" />
+
+      <label className="check">
+        <input type="checkbox" checked={params.ratchet} onChange={set("ratchet")} />
+        <span>Compactness ratchet</span>
+      </label>
+
+      {params.ratchet ? (
+        <div className="sub-block">
+          <p className="note">
+            Confirms a legal map is possible first — escalating to an exact solver if the quick
+            search finds nothing — then tightens a compactness cap rung by rung until it stops
+            improving, and proves the result can't be bettered along its boundary.
+          </p>
+
+          <Field
+            label={`Optimise for: ${shapeLabel(Number(params.shapePower))}`}
+            hint="Power mean over per-district Polsby-Popper. Low tidies every district a little; high spends everything on the worst one."
+          >
+            <input
+              type="range"
+              min="1"
+              max="16"
+              step="0.5"
+              value={params.shapePower}
+              onChange={set("shapePower")}
+            />
+          </Field>
+          <div className="slider-ends">
+            <span>whole plan</span>
+            <span className="slider-value">p = {Number(params.shapePower).toFixed(1)}</span>
+            <span>worst district</span>
+          </div>
+
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={params.proveEachRung}
+              onChange={set("proveEachRung")}
+            />
+            <span>Prove each radius before widening</span>
+          </label>
+          {params.proveEachRung ? (
+            <p className="note note-warn">
+              A rung that runs out of time is retried rather than skipped, so the band only widens
+              once the current radius is provably exhausted. Stronger guarantee at every step;
+              expect the run to take minutes rather than seconds.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <Field label="Parallel processes" hint="CP-SAT threads are split across these">
         <input
           type="number"
           min="1"

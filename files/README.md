@@ -9,7 +9,56 @@ python3 iowa_redistrict.py -k 4
 python3 iowa_redistrict.py -k 3 --max-deviation 50 --seed 7
 python3 iowa_redistrict.py -k 6 --max-deviation 8000        # Iowa's actual 1% rule
 python3 iowa_redistrict.py -k 4 --time-limit 300 --no-county-labels
+python3 iowa_redistrict.py -k 4 --ratchet --time-limit 400  # compactness ratchet
 ```
+
+## The ratchet
+
+`--ratchet` replaces the one-shot search with three phases.
+
+**Phase 1 — is this even possible?** A short heuristic search answers yes
+quickly. If it finds nothing, the question escalates to an exhaustive CP-SAT
+model over whole-county partitions, with single-commodity-flow contiguity and
+canonical district labelling. That model can return a *proof* of impossibility
+rather than "not found": `k = 6` at a 100-person range comes back INFEASIBLE in
+under two minutes. A heuristic can never tell you that.
+
+**Phase 2 — tighten.** Each rung hands the counties within *r* rings of a
+district boundary to CP-SAT and takes the exact optimum of a perimeter objective
+weighted by `--shape-power`. When a radius can no longer improve, the radius
+grows: the neighbourhood widens, the standard gets stricter, and each success
+re-weights the objective around the new map.
+
+`--shape-power` is the exponent of a power mean over per-district
+Polsby-Popper. At 1 every district counts equally; as it rises the worst
+district dominates. It is one dial from "tidy plan" to "no bad shapes", and it
+matters because §42.4(4) judges districts individually — a plan with three
+round districts and one snake fails on the snake.
+
+The weights linearise that power mean. CP-SAT cannot optimise a power mean
+directly, but a district's contribution is proportional to `(1/PP)^power`, so
+weighting each district's perimeter by that spends the solver's effort where the
+dial says it should.
+
+**Phase 3 — how good is it, provably?** One last solve on total perimeter, the
+statutory 42.4(4)(b) measure. An `optimal` verdict means no county within the
+band can be moved to lower perimeter while staying legal. That is a *local*
+proof — a different partition elsewhere in the space is not ruled out. Global
+optimality over all connected, balanced 99-county partitions is out of reach and
+the program does not claim it.
+
+`--prove-each-rung` makes the band widen only once the current radius is
+provably exhausted: a rung that hits its time limit without proving anything is
+retried rather than skipped. Without it, a rung that merely runs out of time
+widens anyway, so the ladder can step past improvements it never had time to
+find.
+
+## Threads
+
+`--workers` sets CP-SAT threads, defaulting to one per detected core. Runs stop
+being bit-for-bit reproducible above 1, so pass `--workers 1` when a given seed
+must always yield the identical map. Machines that report no core count fall
+back to 1 and behave exactly as before.
 
 Every run writes a PNG map (districts coloured, all 99 counties outlined and
 labelled), a `county,district,population` CSV, and a JSON metrics file.
