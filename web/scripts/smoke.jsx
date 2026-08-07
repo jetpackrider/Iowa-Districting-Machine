@@ -1,0 +1,77 @@
+// Render smoke test: mounts every presentational component against a real
+// run record from web/out/ and fails loudly if any of them throws.
+//
+//   node scripts/smoke.mjs        (see package.json "smoke")
+import fs from "node:fs";
+import path from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
+import ParamsPanel from "../src/components/ParamsPanel.jsx";
+import SeedStrip from "../src/components/SeedStrip.jsx";
+import MapCard from "../src/components/MapCard.jsx";
+import Metrics from "../src/components/Metrics.jsx";
+import LogPane from "../src/components/LogPane.jsx";
+import HistorySidebar from "../src/components/HistorySidebar.jsx";
+import { summarize } from "../server/runner.js";
+
+// Run from web/ — the bundled copy lives elsewhere, so anchor on cwd.
+const OUT = path.resolve(process.cwd(), "out");
+
+const runs = fs
+  .readdirSync(OUT, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => path.join(OUT, d.name, "run.json"))
+  .filter((f) => fs.existsSync(f))
+  .map((f) => JSON.parse(fs.readFileSync(f, "utf8")));
+
+if (!runs.length) {
+  console.error("no runs in web/out — generate one first");
+  process.exit(1);
+}
+
+const record = runs.find((r) => r.bestSeed !== null) ?? runs[0];
+const best = record.seeds.find((s) => s.seed === record.bestSeed) ?? record.seeds[0];
+const log = JSON.parse(
+  fs.readFileSync(path.join(OUT, record.id, "log.json"), "utf8")
+);
+
+const cases = [
+  ["ParamsPanel", <ParamsPanel
+    params={{ k: 4, maxDeviation: 100, deviationMode: "range", timeLimit: 120,
+              bandRadius: 1, seed: 1, seedCount: 3, countyLabels: true, concurrency: 4 }}
+    setParams={() => {}} onRun={() => {}} onCancel={() => {}} running={false} />],
+  ["ParamsPanel k=7 (impossible)", <ParamsPanel
+    params={{ k: 7, maxDeviation: 100, deviationMode: "range", timeLimit: 120,
+              bandRadius: 1, seed: 1, seedCount: 1, countyLabels: true, concurrency: 4 }}
+    setParams={() => {}} onRun={() => {}} onCancel={() => {}} running />],
+  ["SeedStrip", <SeedStrip record={record} selectedSeed={best.seed} onSelect={() => {}} />],
+  ["MapCard", <MapCard record={record} seed={best} />],
+  ["MapCard (empty)", <MapCard record={null} seed={null} />],
+  ["Metrics", <Metrics seed={best} />],
+  ["Metrics (no seed)", <Metrics seed={null} />],
+  ["LogPane", <LogPane log={log} running={false} />],
+  ["HistorySidebar", <HistorySidebar runs={runs.map(summarize)} currentId={record.id}
+    onOpen={() => {}} onDelete={() => {}} />],
+];
+
+let failed = 0;
+for (const [name, element] of cases) {
+  try {
+    const html = renderToStaticMarkup(element);
+    console.log(`  ok   ${name.padEnd(28)} ${String(html.length).padStart(6)} chars`);
+  } catch (err) {
+    failed++;
+    console.log(`  FAIL ${name}: ${err.message}`);
+  }
+}
+
+// Spot-check that the numbers actually reached the markup.
+const metricsHtml = renderToStaticMarkup(<Metrics seed={best} />);
+for (const needle of [best.derived.range.toLocaleString(), "Polsby-Popper", "District 1"]) {
+  if (!metricsHtml.includes(needle)) {
+    failed++;
+    console.log(`  FAIL Metrics markup missing ${JSON.stringify(needle)}`);
+  }
+}
+
+console.log(failed ? `\n${failed} failure(s)` : `\nall ${cases.length} components rendered`);
+process.exit(failed ? 1 : 0);

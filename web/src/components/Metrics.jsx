@@ -1,0 +1,110 @@
+import { districtColor } from "../palette.js";
+import { dec, int, signed } from "../format.js";
+
+function Tile({ label, value, unit, sub }) {
+  return (
+    <div className="tile">
+      <span className="tile-label">{label}</span>
+      <span className="tile-value">
+        {value}
+        {unit ? <em className="tile-unit">{unit}</em> : null}
+      </span>
+      {sub ? <span className="tile-sub">{sub}</span> : null}
+    </div>
+  );
+}
+
+function Chip({ pass, children }) {
+  return (
+    <span className={`chip ${pass ? "chip-good" : "chip-bad"}`}>
+      <i aria-hidden="true">{pass ? "✓" : "✕"}</i>
+      {children}
+    </span>
+  );
+}
+
+export default function Metrics({ seed }) {
+  const m = seed?.metrics;
+  const d = seed?.derived;
+  if (!m || !d) return null;
+
+  const k = m.k;
+  const legal = seed.status === "legal";
+  const withinOnePct = m.max_dev <= 0.01 * m.ideal;
+  const order = Array.from({ length: k }, (_, i) => i).sort((a, b) => m.pops[b] - m.pops[a]);
+  const hasShape = Array.isArray(m.polsby_popper);
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2 className="panel-title">Metrics</h2>
+        <div className="chips">
+          <Chip pass={legal}>{legal ? "Within target" : "Over target"}</Chip>
+          <Chip pass={withinOnePct}>Statutory 1%</Chip>
+          <Chip pass>Rook contiguity</Chip>
+          <Chip pass>0 county splits</Chip>
+        </div>
+      </div>
+
+      <div className="tiles">
+        <Tile
+          label="Overall range"
+          value={int(d.range)}
+          unit="people"
+          sub="largest district − smallest"
+        />
+        <Tile
+          label="Max deviation"
+          value={dec(d.maxDevPct, 4)}
+          unit="%"
+          sub={`${int(d.maxDev)} people from ideal`}
+        />
+        <Tile
+          label="Polsby-Popper"
+          value={hasShape ? dec(d.ppMean) : "—"}
+          sub={hasShape ? `min ${dec(d.ppMin)} · higher is rounder` : "needs geopandas"}
+        />
+        <Tile
+          label="Perimeter"
+          value={int(d.perimeterKm)}
+          unit="km"
+          sub="§42.4(4)(b), lower is better"
+        />
+      </div>
+
+      <table className="districts">
+        <thead>
+          <tr>
+            <th>District</th>
+            <th className="num">Population</th>
+            <th className="num">Dev from ideal</th>
+            <th className="num">Counties</th>
+            <th className="num">L−W km</th>
+            {hasShape ? <th className="num">Reock</th> : null}
+            {hasShape ? <th className="num">Polsby-Popper</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {order.map((i) => (
+            <tr key={i}>
+              <td>
+                <span className="swatch" style={{ background: districtColor(i + 1) }} />
+                <span className="district-name">District {i + 1}</span>
+              </td>
+              <td className="num">{int(m.pops[i])}</td>
+              <td className="num">{signed(m.pops[i] - m.ideal)}</td>
+              <td className="num">{m.counties[i]}</td>
+              <td className="num">{dec(m.lw_km[i], 1)}</td>
+              {hasShape ? <td className="num">{dec(m.reock[i])}</td> : null}
+              {hasShape ? <td className="num">{dec(m.polsby_popper[i])}</td> : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="table-note">
+        Length−width is the east−west spread of county centroids against the north−south spread,
+        as §42.4(4)(a) defines it — not a bounding box.
+      </p>
+    </section>
+  );
+}

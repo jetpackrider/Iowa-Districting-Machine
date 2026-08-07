@@ -1,0 +1,414 @@
+// Orchestrates local runs of files/iowa_redistrict.py.
+//
+// Everything here is plain subprocess work: no network calls, no model calls.
+// A "run" is one parameter set evaluated over N seeds; each seed is its own
+// python process, and they execute in parallel up to a concurrency cap.
+
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const REPO = path.resolve(HERE, "../..");
+export const OUT_ROOT = path.join(REPO, "web", "out");
+
+const PYTHON = path.join(REPO, ".venv", "bin", "python");
+const SCRIPT = path.join(REPO, "files", "iowa_redistrict.py");
+const DATA_DIR = path.join(REPO, "files");
+
+// Exit codes from iowa_redistrict.py:main()
+const EXIT_LEGAL = 0;
+const EXIT_NO_LEGAL_MAP = 1;
+const EXIT_IMPOSSIBLE = 2; // preflight proved it; a different seed cannot help
+const EXIT_MISSING_DATA = 3;
+
+const mean = (xs) => (xs && xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
+
+export function checkEnvironment() {
+  const problems = [];
+  if (!fs.existsSync(PYTHON)) {
+    problems.push(`python venv missing at ${PYTHON} — run: python3 -m venv .venv && .venv/bin/python -m pip install ortools geopandas matplotlib`);
+  }
+  if (!fs.existsSync(SCRIPT)) problems.push(`generator missing at ${SCRIPT}`);
+  for (const f of ["iowa_counties.csv", "iowa_adjacency.json", "iowa_counties.gpkg"]) {
+    if (!fs.existsSync(path.join(DATA_DIR, f))) problems.push(`data file missing: files/${f}`);
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------- params ---
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+export function normalizeParams(raw = {}) {
+  const int = (v, dflt) => {
+    const n = Number.parseInt(v, 10);
+    return Number.isFinite(n) ? n : dflt;
+  };
+  const num = (v, dflt) => {
+    const n = Number.parseFloat(v);
+    return Number.isFinite(n) ? n : dflt;
+  };
+  return {
+    k: clamp(int(raw.k, 4), 1, 99),
+    maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
+    deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
+    timeLimit: clamp(num(raw.timeLimit, 120), 5, 900),
+    bandRadius: clamp(int(raw.bandRadius, 1), 1, 4),
+    seed: clamp(int(raw.seed, 1), 0, 1e9),
+    seedCount: clamp(int(raw.seedCount, 1), 1, 12),
+    countyLabels: raw.countyLabels !== false,
+    concurrency: clamp(int(raw.concurrency, 4), 1, 8),
+  };
+}
+
+function tagFor(p, seed) {
+  return `k${p.k}_dev${p.maxDeviation}_seed${seed}`;
+}
+
+// ---------------------------------------------------------------- scoring ---
+
+// The whole point of best-of-N is compactness: population equality is already
+// solved by the CP-SAT repair stage, so legal maps are ranked on shape.
+function derive(metrics) {
+  if (!metrics) return null;
+  const pp = metrics.polsby_popper || [];
+  const reock = metrics.reock || [];
+  return {
+    range: metrics.range,
+    maxDev: metrics.max_dev,
+    maxDevPct: metrics.max_dev_pct,
+    perimeterKm: metrics.perimeter_km,
+    lwTotalKm: metrics.lw_total_km,
+    ppMean: mean(pp),
+    ppMin: pp.length ? Math.min(...pp) : null,
+    reockMean: mean(reock),
+    reockMin: reock.length ? Math.min(...reock) : null,
+  };
+}
+
+function pickBest(seeds) {
+  const legal = seeds.filter((s) => s.status === "legal" && s.derived);
+  const pool = legal.length ? legal : seeds.filter((s) => s.derived);
+  if (!pool.length) return null;
+  const sorted = [...pool].sort((a, b) => {
+    if (legal.length) {
+      // compactness first, then perimeter as the tiebreak
+      const d = (b.derived.ppMean ?? -1) - (a.derived.ppMean ?? -1);
+      if (Math.abs(d) > 1e-12) return d;
+      const dm = (b.derived.ppMin ?? -1) - (a.derived.ppMin ?? -1);
+      if (Math.abs(dm) > 1e-12) return dm;
+      return (a.derived.perimeterKm ?? Infinity) - (b.derived.perimeterKm ?? Infinity);
+    }
+    // nothing legal — closest to legal wins
+    return (a.derived.range ?? Infinity) - (b.derived.range ?? Infinity);
+  });
+  return sorted[0].seed;
+}
+
+// ------------------------------------------------------------------- runs ---
+
+export class RunManager {
+  constructor() {
+    this.live = new Map(); // id -> { record, emitter, log, children, cancelled }
+    fs.mkdirSync(OUT_ROOT, { recursive: true });
+  }
+
+  get(id) {
+    const held = this.live.get(id);
+    if (held) return held.record;
+    const rec = readRunFromDisk(id);
+    // Marked running but untracked => it died with a previous server process.
+    if (rec && rec.status === "running") rec.status = "interrupted";
+    return rec;
+  }
+
+  logOf(id) {
+    const held = this.live.get(id);
+    if (held) return held.log;
+    const rec = readRunFromDisk(id);
+    if (!rec) return null;
+    try {
+      return JSON.parse(fs.readFileSync(path.join(OUT_ROOT, id, "log.json"), "utf8"));
+    } catch {
+      return [];
+    }
+  }
+
+  emitter(id) {
+    return this.live.get(id)?.emitter ?? null;
+  }
+
+  list() {
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(OUT_ROOT, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const id of dirs) {
+      const rec = readRunFromDisk(id);
+      if (!rec) continue;
+      // A run marked running that we are not tracking died with a previous server.
+      if (rec.status === "running" && !this.live.has(id)) rec.status = "interrupted";
+      out.push(summarize(rec));
+    }
+    return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  start(params) {
+    const id = `${new Date().toISOString().replace(/[:.]/g, "-")}_${randomUUID().slice(0, 6)}`;
+    const dir = path.join(OUT_ROOT, id);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const record = {
+      id,
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+      status: "running",
+      params,
+      error: null,
+      bestSeed: null,
+      seeds: Array.from({ length: params.seedCount }, (_, i) => ({
+        seed: params.seed + i,
+        status: "queued",
+        exitCode: null,
+        elapsedMs: null,
+        derived: null,
+        metrics: null,
+        files: {},
+      })),
+    };
+
+    const held = {
+      record,
+      emitter: new EventEmitter(),
+      log: [],
+      children: new Set(),
+      cancelled: false,
+    };
+    held.emitter.setMaxListeners(0);
+    this.live.set(id, held);
+    persist(record, held.log);
+
+    this._execute(held).catch((err) => {
+      record.status = "failed";
+      record.error = String(err?.message || err);
+      this._finish(held);
+    });
+
+    return record;
+  }
+
+  cancel(id) {
+    const held = this.live.get(id);
+    if (!held || held.record.status !== "running") return false;
+    held.cancelled = true;
+    for (const child of held.children) child.kill("SIGTERM");
+    this._append(held, null, "run cancelled by user");
+    return true;
+  }
+
+  _append(held, seed, line) {
+    const entry = { t: Date.now(), seed, line };
+    held.log.push(entry);
+    if (held.log.length > 8000) held.log.splice(0, held.log.length - 8000);
+    held.emitter.emit("event", { type: "log", entry });
+  }
+
+  _push(held) {
+    held.emitter.emit("event", { type: "state", record: held.record });
+    persist(held.record, held.log);
+  }
+
+  _finish(held) {
+    const { record } = held;
+    record.finishedAt = new Date().toISOString();
+    if (record.status === "running") {
+      record.status = held.cancelled ? "cancelled" : "done";
+    }
+    record.bestSeed = pickBest(record.seeds);
+    persist(record, held.log);
+    held.emitter.emit("event", { type: "state", record });
+    held.emitter.emit("event", { type: "end", record });
+    // Keep finished runs briefly so late SSE readers still get the tail.
+    setTimeout(() => this.live.delete(record.id), 60_000).unref?.();
+  }
+
+  async _execute(held) {
+    const { record } = held;
+    const { params } = record;
+    const dir = path.join(OUT_ROOT, record.id);
+    const queue = [...record.seeds];
+    const width = Math.min(params.concurrency, queue.length);
+
+    this._append(held, null,
+      `starting ${queue.length} seed${queue.length > 1 ? "s" : ""} ` +
+      `(k=${params.k}, ${params.deviationMode} deviation <= ${params.maxDeviation.toLocaleString()}, ` +
+      `${params.timeLimit}s each, ${width} at a time)`);
+    this._push(held);
+
+    let fatal = null;
+
+    const worker = async () => {
+      while (queue.length && !held.cancelled && !fatal) {
+        const slot = queue.shift();
+        const result = await this._runSeed(held, slot, dir);
+        if (result.fatal) fatal = result.fatal;
+      }
+    };
+
+    await Promise.all(Array.from({ length: width }, worker));
+
+    if (fatal) {
+      record.status = "failed";
+      record.error = fatal;
+      for (const s of record.seeds) if (s.status === "queued") s.status = "skipped";
+      for (const child of held.children) child.kill("SIGTERM");
+    }
+    this._finish(held);
+  }
+
+  _runSeed(held, slot, dir) {
+    const { params } = held.record;
+    const args = [
+      SCRIPT,
+      "-k", String(params.k),
+      "--max-deviation", String(params.maxDeviation),
+      "--deviation-mode", params.deviationMode,
+      "--time-limit", String(params.timeLimit),
+      "--band-radius", String(params.bandRadius),
+      "--seed", String(slot.seed),
+      "--datadir", DATA_DIR,
+      "--outdir", dir,
+    ];
+    if (!params.countyLabels) args.push("--no-county-labels");
+
+    slot.status = "running";
+    slot.startedAt = new Date().toISOString();
+    this._push(held);
+
+    const t0 = Date.now();
+    return new Promise((resolve) => {
+      const child = spawn(PYTHON, args, {
+        cwd: REPO,
+        env: { ...process.env, PYTHONUNBUFFERED: "1", MPLBACKEND: "Agg" },
+      });
+      held.children.add(child);
+
+      let tail = "";
+      const captured = [];
+      const consume = (chunk) => {
+        tail += chunk;
+        const lines = tail.split("\n");
+        tail = lines.pop();
+        for (const raw of lines) {
+          const line = raw.replace(/\s+$/, "");
+          if (!line) continue;
+          captured.push(line);
+          this._append(held, slot.seed, line);
+        }
+      };
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", consume);
+      child.stderr.on("data", consume);
+
+      child.on("error", (err) => {
+        held.children.delete(child);
+        slot.status = "error";
+        slot.elapsedMs = Date.now() - t0;
+        this._append(held, slot.seed, `failed to launch python: ${err.message}`);
+        this._push(held);
+        resolve({ fatal: `Could not launch ${PYTHON}: ${err.message}` });
+      });
+
+      child.on("close", (code, signal) => {
+        held.children.delete(child);
+        if (tail.trim()) {
+          captured.push(tail.trim());
+          this._append(held, slot.seed, tail.trim());
+        }
+        slot.elapsedMs = Date.now() - t0;
+        slot.exitCode = code;
+
+        if (signal || held.cancelled) {
+          slot.status = "cancelled";
+          this._push(held);
+          return resolve({});
+        }
+
+        if (code === EXIT_IMPOSSIBLE || code === EXIT_MISSING_DATA) {
+          slot.status = "error";
+          this._push(held);
+          const msg = captured.join("\n").trim();
+          return resolve({ fatal: msg || `generator exited ${code}` });
+        }
+
+        const tag = tagFor(params, slot.seed);
+        slot.metrics = readJson(path.join(dir, `plan_${tag}.json`));
+        slot.derived = derive(slot.metrics);
+        slot.files = {};
+        for (const [key, ext] of [["png", "png"], ["csv", "csv"], ["json", "json"]]) {
+          const f = path.join(dir, `plan_${tag}.${ext}`);
+          if (fs.existsSync(f)) slot.files[key] = `/out/${held.record.id}/plan_${tag}.${ext}`;
+        }
+
+        if (code === EXIT_LEGAL) slot.status = "legal";
+        else if (code === EXIT_NO_LEGAL_MAP) slot.status = "illegal";
+        else slot.status = "error";
+
+        // running best, so the UI can highlight a winner mid-run
+        held.record.bestSeed = pickBest(held.record.seeds);
+        this._push(held);
+        resolve({});
+      });
+    });
+  }
+}
+
+// ------------------------------------------------------------- persistence ---
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function persist(record, log) {
+  const dir = path.join(OUT_ROOT, record.id);
+  try {
+    fs.writeFileSync(path.join(dir, "run.json"), JSON.stringify(record, null, 2));
+    if (log) fs.writeFileSync(path.join(dir, "log.json"), JSON.stringify(log));
+  } catch {
+    /* a failed history write should never kill a run */
+  }
+}
+
+function readRunFromDisk(id) {
+  if (!/^[\w.:-]+$/.test(id)) return null;
+  return readJson(path.join(OUT_ROOT, id, "run.json"));
+}
+
+export function summarize(rec) {
+  const best = rec.seeds?.find((s) => s.seed === rec.bestSeed) ?? null;
+  return {
+    id: rec.id,
+    createdAt: rec.createdAt,
+    status: rec.status,
+    params: rec.params,
+    bestSeed: rec.bestSeed,
+    legalCount: rec.seeds?.filter((s) => s.status === "legal").length ?? 0,
+    seedCount: rec.seeds?.length ?? 0,
+    thumb: best?.files?.png ?? rec.seeds?.find((s) => s.files?.png)?.files?.png ?? null,
+    best: best?.derived ?? null,
+  };
+}
