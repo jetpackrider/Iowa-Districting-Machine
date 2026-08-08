@@ -980,12 +980,38 @@ def draw(ia: Iowa, plan: Plan, datadir, st, path, county_labels=True):
 
 # --------------------------------------------------------------------------- #
 def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
-             workers=1, shape=None, cap=None):
+             workers=1, shape=None, cap=None, patience=5, diminishing=False,
+             hint_asg=None):
+    """Search for a legal plan. Stops when one is found, when `patience`
+    consecutive attempts fail to improve the best, or when `time_limit`
+    seconds elapse — whichever comes first.
+
+    With `diminishing`, also stops early if the most recent improvement was
+    less than 1% of the first one — the search has hit the point of
+    diminishing returns and there is little to gain from waiting.
+    """
     ideal = ia.total / k
     if k == 1:
         return Plan(ia, [0] * ia.n, 1, shape, cap), 1
     deadline = time.time() + time_limit
     best, best_viol, tries = None, None, 0
+    last_improvement = 0
+    first_gain = None
+
+    # A banked plan from a previous run is tried before any random seed.
+    # If it is already legal, generate() returns immediately.
+    if hint_asg is not None:
+        hint = Plan(ia, hint_asg, k, shape, cap)
+        if hint.all_ok():
+            hv = hint.violation(mode, ideal)
+            if verbose:
+                print(f"  hint from bank: range {hv:,}"
+                      f"{'   LEGAL' if hv <= target else ''}", flush=True)
+            if hv <= target:
+                return hint, 0
+            best, best_viol, last_improvement = hint, hv, 0
+            first_gain = max(hv, 1)
+
     while time.time() < deadline:
         tries += 1
         rng = random.Random(seed + 9973 * tries)
@@ -1004,13 +1030,15 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
                 p = p2
         viol = p.violation(mode, ideal)
         if viol <= target:
-            # legal already: spend a little time trading perimeter down while
-            # staying inside the population window
             p = polish(p, target, mode, ideal,
                        time.time() + min(20.0, max(2.0, deadline - time.time())))
             viol = p.violation(mode, ideal)
         if best is None or (viol, p.perimeter_km) < (best_viol, best.perimeter_km):
+            gain = (best_viol - viol) if best_viol is not None else max(viol, 1)
+            if first_gain is None:
+                first_gain = max(gain, 1)
             best, best_viol = p, viol
+            last_improvement = tries
         if verbose:
             print(f"  attempt {tries}: anneal+polish {v0:>9,} -> {viol:>7,}   "
                   f"perimeter {p.perimeter_km:>6,.0f} km"
@@ -1018,11 +1046,24 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
                   f"{'   [' + note + ']' if note else ''}", flush=True)
         if best_viol <= target:
             break
+        stalled = tries - last_improvement
+        if stalled >= patience:
+            if verbose:
+                print(f"  stalled: no improvement in {stalled} attempt(s)", flush=True)
+            break
+        if diminishing and first_gain and stalled >= 2:
+            last_gain = best_viol - viol  # gain from the most recent improvement
+            if last_gain < 0.01 * first_gain:
+                if verbose:
+                    print(f"  diminishing returns: last gain {last_gain:.0f} < "
+                          f"1% of first {first_gain:.0f}", flush=True)
+                break
     return best, tries
 
 
 def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
-            workers=1, prove_each=False, verbose=True):
+            workers=1, prove_each=False, verbose=True, patience=5,
+            diminishing=False, hint_asg=None):
     """Establish feasibility, then tighten a compactness cap until it stops giving.
 
     Phase 1 asks only whether a legal map exists at all, cheaply. If the
@@ -1053,7 +1094,8 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
     if verbose:
         print(f"\nphase 1  feasibility probe ({probe_budget:.0f}s)")
     plan, _ = generate(ia, k, target, mode, probe_budget, seed, radius,
-                       verbose=verbose, workers=workers)
+                       verbose=verbose, workers=workers, patience=patience,
+                       diminishing=diminishing, hint_asg=hint_asg)
     legal = plan is not None and plan.violation(mode, ideal) <= target
 
     if legal:
@@ -1179,8 +1221,18 @@ def main(argv=None):
     ap.add_argument("--deviation-mode", choices=["range", "ideal"], default="range",
                     help="'range' = largest minus smallest district (default); "
                          "'ideal' = largest departure from ideal")
-    ap.add_argument("--time-limit", type=float, default=120.0,
-                    help="search budget in seconds (default 120)")
+    ap.add_argument("--time-limit", type=float, default=600.0,
+                    help="hard ceiling in seconds (default 600). The search "
+                         "normally stops earlier via --patience")
+    ap.add_argument("--patience", type=int, default=5,
+                    help="stop after this many consecutive attempts without "
+                         "improvement (default 5)")
+    ap.add_argument("--diminishing-returns", action="store_true",
+                    help="also stop early when the most recent gain is less "
+                         "than 1%% of the first one")
+    ap.add_argument("--hint", default=None,
+                    help="CSV file with a known-good county,district assignment "
+                         "to try before random seeding (from the seed bank)")
     ap.add_argument("--band-radius", type=int, default=1,
                     help="how many county rings around each district boundary the "
                          "exact solver may re-assign (default 1; --ratchet widens "
@@ -1257,20 +1309,42 @@ def main(argv=None):
 
     t0 = time.time()
     ratchet_info = None
+
+    # Seed bank: load a known-good assignment for this k if one exists.
+    hint_asg = None
+    bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
+    bank_file = os.path.join(bank_dir, f"k{k}.csv")
+    hint_file = args.hint or bank_file
+    if hint_file and os.path.exists(hint_file):
+        try:
+            hint_asg = []
+            with open(hint_file) as fh:
+                for row in csv.DictReader(fh):
+                    hint_asg.append(int(row["district"]) - 1)
+            if len(hint_asg) != ia.n:
+                hint_asg = None
+            elif verbose_hint := (hint_file == bank_file):
+                print(f"loaded seed bank: {hint_file}")
+        except Exception:
+            hint_asg = None
+
     if args.ratchet:
         plan, ratchet_info = ratchet(
             ia, k, args.max_deviation, args.deviation_mode, args.shape_power,
             args.time_limit, args.seed, args.band_radius, args.workers,
-            prove_each=args.prove_each_rung)
+            prove_each=args.prove_each_rung,
+            patience=args.patience, diminishing=args.diminishing_returns,
+            hint_asg=hint_asg)
         tries = len(ratchet_info["rungs"])
         if plan is None:
-            # exact search proved no legal map exists; a different seed cannot help
             print(f"\n{ratchet_info['feasibility']['message']}")
             return 2
     else:
         plan, tries = generate(ia, k, args.max_deviation, args.deviation_mode,
                                args.time_limit, args.seed, args.band_radius,
-                               workers=args.workers)
+                               workers=args.workers, patience=args.patience,
+                               diminishing=args.diminishing_returns,
+                               hint_asg=hint_asg)
     viol = plan.violation(args.deviation_mode, ideal)
     legal = viol <= args.max_deviation
 
@@ -1329,6 +1403,40 @@ def main(argv=None):
             fh.write(f"{ia.names[c]},{plan.asg[c] + 1},{ia.pop[c]}\n")
     json.dump(st, open(os.path.join(args.outdir, f"plan_{tag}.json"), "w"), indent=2)
     print(f"\nwrote {args.outdir}/plan_{tag}.csv")
+
+    # Seed bank: if this plan is legal and beats the banked best for this k
+    # (or no bank entry exists), save it as the warm-start hint for next time.
+    if legal:
+        bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
+        os.makedirs(bank_dir, exist_ok=True)
+        bank_metrics = os.path.join(bank_dir, f"k{k}.json")
+        bank_csv = os.path.join(bank_dir, f"k{k}.csv")
+        prev = None
+        if os.path.exists(bank_metrics):
+            try:
+                prev = json.load(open(bank_metrics))
+            except Exception:
+                pass
+        cur_pp = min(st["polsby_popper"])
+        cur_perim = st["perimeter_km"]
+        # Bank on worst-district PP first, then perimeter
+        should_bank = (
+            prev is None
+            or cur_pp > prev.get("min_pp", 0)
+            or (abs(cur_pp - prev.get("min_pp", 0)) < 1e-6
+                and cur_perim < prev.get("perimeter_km", float("inf")))
+        )
+        if should_bank:
+            with open(bank_csv, "w") as fh:
+                fh.write("county,district,population\n")
+                for c in range(ia.n):
+                    fh.write(f"{ia.names[c]},{plan.asg[c] + 1},{ia.pop[c]}\n")
+            json.dump({"min_pp": cur_pp, "perimeter_km": cur_perim,
+                       "range": st["range"], "seed": args.seed},
+                      open(bank_metrics, "w"), indent=2)
+            print(f"seed bank: new best for k={k} "
+                  f"(worst PP {cur_pp:.4f}, perimeter {cur_perim:,.0f} km)")
+
     if args.png:
         png = os.path.join(args.outdir, f"plan_{tag}.png")
         try:

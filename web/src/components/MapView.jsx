@@ -7,25 +7,21 @@ import { int } from "../format.js";
 const W = 1000;
 const PAD = 8;
 
-// Area-weighted centroid of a polygon ring, so county labels sit where the
-// land actually is rather than at the average of the vertices (which drifts
-// toward whichever edge has the most points — usually a river boundary).
-function ringCentroid(ring) {
-  let a = 0, cx = 0, cy = 0;
-  for (let i = 0, n = ring.length - 1; i < n; i++) {
-    const [x0, y0] = ring[i], [x1, y1] = ring[i + 1];
-    const cross = x0 * y1 - x1 * y0;
-    a += cross;
-    cx += (x0 + x1) * cross;
-    cy += (y0 + y1) * cross;
+// Bounding-box center: midpoint of the left/right extent and top/bottom
+// extent. Iowa counties are nearly square, so this puts the label where a
+// person would point. For river-border counties it can drift toward the
+// water, but that's still better than the alternatives.
+function bboxCenter(rings) {
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (const ring of rings) {
+    for (const [x, y] of ring) {
+      if (x < minx) minx = x;
+      if (x > maxx) maxx = x;
+      if (y < miny) miny = y;
+      if (y > maxy) maxy = y;
+    }
   }
-  a *= 0.5;
-  if (Math.abs(a) < 1e-6) {
-    // Degenerate: fall back to vertex average
-    const n = ring.length;
-    return [ring.reduce((s, p) => s + p[0], 0) / n, ring.reduce((s, p) => s + p[1], 0) / n];
-  }
-  return [cx / (6 * a), cy / (6 * a)];
+  return [(minx + maxx) / 2, (miny + maxy) / 2];
 }
 
 export default function MapView({ outlines, assignment, pops, countyLabels = true }) {
@@ -40,7 +36,7 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
     const px = (x) => PAD + (x - minx) * s;
     const py = (y) => PAD + (maxy - y) * s; // SVG y grows downward
     const counties = outlines.counties.map((c) => {
-      const [rx, ry] = ringCentroid(c.rings[0]);
+      const [rx, ry] = bboxCenter(c.rings);
       return {
         name: c.name,
         d: c.rings
@@ -107,7 +103,8 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
               key={d}
               d={geom.counties.filter((c) => districtOf(c.name) === d).map((c) => c.d).join("")}
               fill="none"
-              stroke="#1a1a1a"
+              stroke="currentColor"
+              className="district-outline"
               strokeWidth="2.4"
               strokeLinejoin="round"
             />

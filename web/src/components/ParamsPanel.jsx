@@ -1,6 +1,5 @@
 import { IOWA_TOTAL, preflight, int } from "../format.js";
 
-// The power-mean exponent is not self-explanatory; say what it does instead.
 function shapeLabel(p) {
   if (p <= 1.5) return "every district evenly";
   if (p <= 4) return "balanced";
@@ -8,9 +7,9 @@ function shapeLabel(p) {
   return "the worst district only";
 }
 
-function Field({ label, hint, children }) {
+function Field({ label, hint, tooltip, children }) {
   return (
-    <label className="field">
+    <label className="field" title={tooltip}>
       <span className="field-label">{label}</span>
       {children}
       {hint ? <span className="field-hint">{hint}</span> : null}
@@ -43,13 +42,18 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
     >
       <h2 className="panel-title">Parameters</h2>
 
-      <Field label="Districts (k)" hint={`ideal population ${int(ideal)} per district`}>
+      <Field
+        label="Districts (k)"
+        hint={`ideal population ${int(ideal)} per district`}
+        tooltip="How many congressional districts to draw. Iowa currently has 4. Each district must have roughly equal population."
+      >
         <input type="number" min="1" max="99" value={params.k} onChange={set("k")} />
       </Field>
 
       <Field
         label="Max deviation (people)"
         hint={`Iowa's statutory 1% ceiling at k=${k} is ${int(onePct)}`}
+        tooltip="The largest allowed population difference between districts. 100 means no district can be more than 100 people apart from any other. Iowa law allows up to 1% of the ideal (about 7,976 at k=4)."
       >
         <input
           type="number"
@@ -76,6 +80,7 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
             ? "largest district minus smallest"
             : "largest departure from ideal"
         }
+        tooltip='"Range" means the difference between the biggest and smallest district. "Deviation from ideal" means how far any single district is from the target population.'
       >
         <select value={params.deviationMode} onChange={set("deviationMode")}>
           <option value="range">Range (max − min)</option>
@@ -84,32 +89,72 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       </Field>
 
       <div className="row-2">
-        <Field label="Time limit (s)" hint="per seed">
+        <Field
+          label="Patience"
+          hint="stops early if stalled"
+          tooltip="How many attempts in a row can fail to improve the best map before the search gives up. Lower is faster but may miss good maps; higher is more thorough."
+        >
           <input
             type="number"
-            min="5"
-            max="900"
-            step="5"
+            min="1"
+            max="20"
+            value={params.patience}
+            onChange={set("patience")}
+          />
+        </Field>
+        <Field
+          label="Max time (s)"
+          hint="safety ceiling"
+          tooltip="A hard limit so the search can never run forever. The search normally stops well before this via the patience setting."
+        >
+          <input
+            type="number"
+            min="30"
+            max="1800"
+            step="30"
             value={params.timeLimit}
             onChange={set("timeLimit")}
           />
         </Field>
-        <Field label="Band radius" hint="CP-SAT repair width">
-          <input
-            type="number"
-            min="1"
-            max="4"
-            value={params.bandRadius}
-            onChange={set("bandRadius")}
-          />
-        </Field>
       </div>
 
+      <Field
+        label="Band radius"
+        hint="CP-SAT repair width"
+        tooltip="How many counties deep the exact solver can reach when fixing district boundaries. Higher is slower but more thorough. 1 is usually enough."
+      >
+        <input
+          type="number"
+          min="1"
+          max="4"
+          value={params.bandRadius}
+          onChange={set("bandRadius")}
+        />
+      </Field>
+
+      <label
+        className="check"
+        title="Stop even earlier if improvements become tiny — the search has hit the point of diminishing returns and there is little to gain from waiting."
+      >
+        <input
+          type="checkbox"
+          checked={params.diminishingReturns}
+          onChange={set("diminishingReturns")}
+        />
+        <span>Stop on diminishing returns</span>
+      </label>
+
       <div className="row-2">
-        <Field label="First seed">
+        <Field
+          label="First seed"
+          tooltip="Starting point for the random search. The same seed always produces the same map. Change this to get a different map."
+        >
           <input type="number" min="0" value={params.seed} onChange={set("seed")} />
         </Field>
-        <Field label="Seeds to try">
+        <Field
+          label="Seeds to try"
+          tooltip="How many independent searches to run. More seeds = more chances of finding a compact map. They run in parallel."
+        >
           <input
             type="number"
             min="1"
@@ -124,13 +169,13 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         <p className="note">
           Runs seeds <strong>{Number(params.seed) || 0}</strong>–
           <strong>{(Number(params.seed) || 0) + seeds - 1}</strong> and ranks every legal map by
-          Polsby-Popper, then Reock. This is the compactness reroll, automated.
+          compactness. This is the reroll, automated.
         </p>
       ) : null}
 
       <div className="divider" />
 
-      <label className="check">
+      <label className="check" title="After finding a legal map, automatically improve its shape by tightening compactness step by step. Slower but produces tidier, more defensible districts.">
         <input type="checkbox" checked={params.ratchet} onChange={set("ratchet")} />
         <span>Compactness ratchet</span>
       </label>
@@ -138,14 +183,14 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       {params.ratchet ? (
         <div className="sub-block">
           <p className="note">
-            Confirms a legal map is possible first — escalating to an exact solver if the quick
-            search finds nothing — then tightens a compactness cap rung by rung until it stops
-            improving, and proves the result can't be bettered along its boundary.
+            Confirms a legal map is possible first, then tightens compactness over widening
+            boundary neighborhoods, and proves the result can't be bettered along its boundary.
           </p>
 
           <Field
             label={`Optimise for: ${shapeLabel(Number(params.shapePower))}`}
-            hint="Power mean over per-district Polsby-Popper. Low tidies every district a little; high spends everything on the worst one."
+            hint="Low tidies every district; high fixes the worst one."
+            tooltip="Where to focus shape improvement. 'Whole plan' makes every district a bit rounder. 'Worst district' spends the entire budget on the ugliest shape, which matters because Iowa law judges districts individually."
           >
             <input
               type="range"
@@ -162,7 +207,10 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
             <span>worst district</span>
           </div>
 
-          <label className="check">
+          <label
+            className="check"
+            title="Prove each step is optimal before moving to the next. Much slower — one extra solve per step — but guarantees nothing is missed."
+          >
             <input
               type="checkbox"
               checked={params.proveEachRung}
@@ -172,15 +220,17 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
           </label>
           {params.proveEachRung ? (
             <p className="note note-warn">
-              A rung that runs out of time is retried rather than skipped, so the band only widens
-              once the current radius is provably exhausted. Stronger guarantee at every step;
-              expect the run to take minutes rather than seconds.
+              Each step is fully exhausted before widening. Expect minutes rather than seconds.
             </p>
           ) : null}
         </div>
       ) : null}
 
-      <Field label="Parallel processes" hint="CP-SAT threads are split across these">
+      <Field
+        label="Parallel processes"
+        hint="CP-SAT threads are split across these"
+        tooltip="How many searches to run at once. Each uses one CPU core. If your computer has 8 cores and you run 4 seeds, each seed gets 2 cores."
+      >
         <input
           type="number"
           min="1"
@@ -190,21 +240,26 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         />
       </Field>
 
-      <label className="check">
+      <label
+        className="check"
+        title="Show county names on the map. Turn off for a cleaner look."
+      >
         <input type="checkbox" checked={params.countyLabels} onChange={set("countyLabels")} />
         <span>Label counties on the map</span>
       </label>
 
-      <label className="check">
+      <label
+        className="check"
+        title="Count counties that touch only at a corner as connected. Iowa law says they aren't, so maps made this way aren't strictly legal. But this unlocks options when you have many districts."
+      >
         <input type="checkbox" checked={params.queen} onChange={set("queen")} />
         <span>Allow corner contiguity</span>
       </label>
       {params.queen ? (
         <p className="note note-warn">
-          Counties meeting only at a corner will count as contiguous. Iowa Code
-          §42.4(2) says they don't, so the resulting maps are not strictly legal —
-          but this unlocks configurations that rook contiguity forbids, which
-          matters at high district counts.
+          Counties meeting only at a corner will count as contiguous. Iowa Code §42.4(2) says they
+          don't, so the resulting maps are not strictly legal — but this unlocks configurations that
+          rook contiguity forbids, which matters at high district counts.
         </p>
       ) : null}
 
@@ -223,7 +278,8 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       </div>
 
       <p className="footnote">
-        Runs entirely on this machine: Python, OR-Tools and matplotlib. No network calls.
+        Runs entirely on this machine: Python and OR-Tools. No network calls, no data sent
+        anywhere.
       </p>
     </form>
   );

@@ -120,7 +120,9 @@ export function normalizeParams(raw = {}) {
     k: clamp(int(raw.k, 4), 1, 99),
     maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
     deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
-    timeLimit: clamp(num(raw.timeLimit, 120), 5, 900),
+    timeLimit: clamp(num(raw.timeLimit, 600), 5, 1800),
+    patience: clamp(int(raw.patience, 5), 1, 20),
+    diminishingReturns: raw.diminishingReturns === true,
     bandRadius: clamp(int(raw.bandRadius, 1), 1, 4),
     seed: clamp(int(raw.seed, 1), 0, 1e9),
     seedCount: clamp(int(raw.seedCount, 1), 1, 12),
@@ -380,6 +382,7 @@ export class RunManager {
       "--max-deviation", String(params.maxDeviation),
       "--deviation-mode", params.deviationMode,
       "--time-limit", String(params.timeLimit),
+      "--patience", String(params.patience),
       "--band-radius", String(params.bandRadius),
       "--seed", String(slot.seed),
       "--workers", String(workersFor(params.concurrency)),
@@ -392,6 +395,7 @@ export class RunManager {
       if (params.proveEachRung) args.push("--prove-each-rung");
     }
     if (params.queen) args.push("--queen");
+    if (params.diminishingReturns) args.push("--diminishing-returns");
 
     slot.status = "running";
     slot.startedAt = new Date().toISOString();

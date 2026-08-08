@@ -13,7 +13,7 @@ const DEFAULTS = {
   k: 4,
   maxDeviation: 100,
   deviationMode: "range",
-  timeLimit: 120,
+  timeLimit: 600,
   bandRadius: 1,
   seed: 1,
   seedCount: 3,
@@ -23,6 +23,8 @@ const DEFAULTS = {
   shapePower: 3,
   proveEachRung: false,
   queen: false,
+  patience: 5,
+  diminishingReturns: false,
 };
 
 export default function App() {
@@ -35,6 +37,14 @@ export default function App() {
   const [error, setError] = useState(null);
   const [selectedSeed, setSelectedSeed] = useState(null);
   const [now, setNow] = useState(Date.now());
+  const [dark, setDark] = useState(() => {
+    try { return localStorage.getItem("idm-theme") === "dark"; } catch { return false; }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    try { localStorage.setItem("idm-theme", dark ? "dark" : "light"); } catch {}
+  }, [dark]);
 
   const running = record?.status === "running";
 
@@ -149,6 +159,14 @@ export default function App() {
           </p>
         </div>
         <div className="status">
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={() => setDark((d) => !d)}
+            title="Toggle light/dark"
+          >
+            {dark ? "☀" : "☾"}
+          </button>
           {record ? (
             <>
               <span className={`tag tag-${record.status}`}>{record.status}</span>
