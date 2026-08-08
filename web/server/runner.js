@@ -139,6 +139,21 @@ export function normalizeParams(raw = {}) {
   };
 }
 
+// Canonical partition key: identical for two maps that partition counties
+// the same way, regardless of which district label each partition gets.
+function canonicalKey(asg) {
+  const districts = new Map();
+  for (let i = 0; i < asg.length; i++) {
+    const d = asg[i];
+    if (!districts.has(d)) districts.set(d, []);
+    districts.get(d).push(i);
+  }
+  return [...districts.values()]
+    .map((m) => m.sort((a, b) => a - b).join(","))
+    .sort()
+    .join("|");
+}
+
 // CP-SAT threads for one seed process. Divided among concurrent seeds and
 // floored at 1, so a single-core machine behaves exactly as it did before.
 export function workersFor(concurrency) {
@@ -193,7 +208,8 @@ function pickBest(seeds) {
   const legal = seeds.filter((s) => s.status === "legal" && s.derived);
   const pool = legal.length ? legal : seeds.filter((s) => s.derived);
   if (!pool.length) return null;
-  const sorted = [...pool].sort((a, b) => {
+  // Skip duplicates — only rank unique legal maps
+  const sorted = [...pool.filter((s) => s.status !== "duplicate")].sort((a, b) => {
     if (legal.length) {
       // Rank on whatever the run was actually optimising. With the ratchet on
       // that is shape_cost, which already encodes the whole-plan/worst-district
@@ -245,24 +261,20 @@ export class RunManager {
     return this.live.get(id)?.emitter ?? null;
   }
 
-  /** Generate SVG thumbnails for runs that predate the feature. */
+  /** Backfill assignment data for runs that predate inline thumbnails. */
   _backfillThumbs(rec) {
     const dir = path.join(OUT_ROOT, rec.id);
     for (const slot of rec.seeds ?? []) {
-      if (slot.files?.svg) continue;
+      if (slot.assignment) continue;
       const tag = tagFor(rec.params, slot.seed);
       const csvPath = path.join(dir, `plan_${tag}.csv`);
       if (!fs.existsSync(csvPath)) continue;
       try {
-        const assignment = {};
+        slot.assignment = [];
         for (const line of fs.readFileSync(csvPath, "utf8").trim().split("\n").slice(1)) {
-          const [county, district] = line.split(",");
-          if (county && district) assignment[county] = Number(district);
+          const parts = line.split(",");
+          slot.assignment.push(parts[1] ? Number(parts[1]) : 0);
         }
-        const svgPath = path.join(dir, `plan_${tag}.svg`);
-        generateThumbnail(DATA_DIR, assignment, svgPath);
-        slot.files = slot.files || {};
-        slot.files.svg = `/out/${rec.id}/plan_${tag}.svg`;
       } catch { /* nice-to-have */ }
     }
   }
@@ -373,6 +385,9 @@ export class RunManager {
     const dir = path.join(OUT_ROOT, record.id);
     const queue = [...record.seeds];
     const width = Math.min(params.concurrency, queue.length);
+    const maxAttempts = params.seedCount * 4; // allow retries for duplicates
+    let nextSeedNum = params.seed + params.seedCount;
+    const seenKeys = new Set(); // canonical partition keys of unique legal maps
 
     this._append(held, null,
       `starting ${queue.length} seed${queue.length > 1 ? "s" : ""} ` +
@@ -387,6 +402,45 @@ export class RunManager {
         const slot = queue.shift();
         const result = await this._runSeed(held, slot, dir);
         if (result.fatal) fatal = result.fatal;
+
+        // Duplicate detection: if this seed produced the same map as an
+        // earlier one, mark it and try another seed — unless we've already
+        // spent too many attempts.
+        if (slot.status === "legal" && slot.assignment) {
+          const key = canonicalKey(slot.assignment);
+          if (seenKeys.has(key)) {
+            slot.status = "duplicate";
+            this._append(held, slot.seed,
+              `duplicate of an earlier map — trying another seed`);
+          } else {
+            seenKeys.add(key);
+          }
+        }
+
+        // If we lost a seed to a duplicate and haven't hit the attempt cap,
+        // queue a replacement so the user gets the variety they asked for.
+        const uniqueLegal = record.seeds.filter(
+          (s) => s.status === "legal"
+        ).length;
+        const totalDone = record.seeds.filter(
+          (s) => s.status !== "queued" && s.status !== "running"
+        ).length;
+
+        if (slot.status === "duplicate" && uniqueLegal < params.seedCount &&
+            totalDone < maxAttempts && !held.cancelled) {
+          const newSlot = {
+            seed: nextSeedNum++,
+            status: "queued",
+            exitCode: null,
+            elapsedMs: null,
+            derived: null,
+            metrics: null,
+            files: {},
+          };
+          record.seeds.push(newSlot);
+          queue.push(newSlot);
+          this._push(held);
+        }
       }
     };
 
@@ -507,19 +561,16 @@ export class RunManager {
           if (fs.existsSync(f)) slot.files[key] = `/out/${held.record.id}/plan_${tag}.${ext}`;
         }
 
-        // Generate a thumbnail SVG from the assignment CSV.
+        // Store the assignment for duplicate detection and inline thumbnails.
         const csvPath = path.join(dir, `plan_${tag}.csv`);
         if (fs.existsSync(csvPath)) {
           try {
-            const assignment = {};
+            slot.assignment = [];
             for (const line of fs.readFileSync(csvPath, "utf8").trim().split("\n").slice(1)) {
-              const [county, district] = line.split(",");
-              if (county && district) assignment[county] = Number(district);
+              const parts = line.split(",");
+              slot.assignment.push(parts[1] ? Number(parts[1]) : 0);
             }
-            const thumbPath = path.join(dir, `plan_${tag}.svg`);
-            generateThumbnail(DATA_DIR, assignment, thumbPath);
-            slot.files.svg = `/out/${held.record.id}/plan_${tag}.svg`;
-          } catch { /* thumbnail is nice-to-have, not critical */ }
+          } catch { /* fine */ }
         }
 
         if (code === EXIT_LEGAL) slot.status = "legal";
@@ -562,19 +613,6 @@ function readRunFromDisk(id) {
 
 export function summarize(rec) {
   const best = rec.seeds?.find((s) => s.seed === rec.bestSeed) ?? null;
-  // Include the raw assignment so the frontend can render an inline SVG
-  // thumbnail without depending on a separate file fetch.
-  let assignment = null;
-  if (best?.files?.csv) {
-    const csvPath = path.join(OUT_ROOT, rec.id, path.basename(best.files.csv));
-    try {
-      assignment = [];
-      for (const line of fs.readFileSync(csvPath, "utf8").trim().split("\n").slice(1)) {
-        const parts = line.split(",");
-        assignment.push(parts[1] ? Number(parts[1]) : 0);
-      }
-    } catch { /* fine */ }
-  }
   return {
     id: rec.id,
     createdAt: rec.createdAt,
@@ -583,7 +621,7 @@ export function summarize(rec) {
     bestSeed: rec.bestSeed,
     legalCount: rec.seeds?.filter((s) => s.status === "legal").length ?? 0,
     seedCount: rec.seeds?.length ?? 0,
-    assignment,
+    assignment: best?.assignment ?? null,
     best: best?.derived ?? null,
   };
 }

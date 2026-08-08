@@ -4,6 +4,7 @@ const LABELS = {
   queued: "queued",
   running: "running",
   legal: "legal",
+  duplicate: "duplicate",
   illegal: "over budget",
   error: "error",
   cancelled: "stopped",
