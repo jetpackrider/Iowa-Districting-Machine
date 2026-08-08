@@ -189,6 +189,20 @@ if errorlevel 1 (
 
 REM ==== node packages ================================================
 REM Absolute paths only - pushd inside parenthesised blocks is unreliable.
+REM ==== node packages ================================================
+REM Check that the web directory actually exists and has what it needs.
+if not exist "%HERE%\web\package.json" (
+  echo.
+  echo   The web/ folder is missing or incomplete. This can happen if the
+  echo   zip was not fully extracted. Try deleting the folder, extracting
+  echo   the zip again, and running Start Windows.cmd once more.
+  echo.
+  echo   If it still fails, extract to a simple path like C:\IowaDistrictingMachine
+  echo   instead of a temp folder.
+  set "STAGE_FAILED=web/package.json not found - incomplete extraction"
+  goto :report_and_stop
+)
+
 if not exist "%HERE%\web\node_modules" (
   echo   Installing the web packages. This takes a minute the first time...
   call npm install --prefix "%HERE%\web" > "%NPMLOG%" 2>&1

@@ -404,8 +404,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .county-labels text { font-size: 6.2px; fill: var(--ink); font-family: inherit; }
 
 .district-labels rect { fill: var(--card); stroke: var(--line); stroke-width: 1; opacity: 0.93; }
-.district-labels .dl-num { font-size: 15px; font-weight: 700; fill: #111; }
-.district-labels .dl-pop { font-size: 11px; font-weight: 600; fill: #111; font-family: var(--mono); }
+.district-labels .dl-num { font-size: 15px; font-weight: 700; fill: var(--ink); }
+.district-labels .dl-pop { font-size: 11px; font-weight: 600; fill: var(--ink); font-family: var(--mono); }
 
 .map-hover {
   position: absolute;

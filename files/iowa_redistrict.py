@@ -998,19 +998,19 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
     last_improvement = 0
     first_gain = None
 
-    # A banked plan from a previous run is tried before any random seed.
-    # If it is already legal, generate() returns immediately.
+    # A banked plan from a previous run seeds the best-known starting point,
+    # but does NOT short-circuit the search. Each seed still explores from
+    # scratch; the hint just sets the bar they have to beat.
     if hint_asg is not None:
         hint = Plan(ia, hint_asg, k, shape, cap)
         if hint.all_ok():
             hv = hint.violation(mode, ideal)
-            if verbose:
-                print(f"  hint from bank: range {hv:,}"
-                      f"{'   LEGAL' if hv <= target else ''}", flush=True)
-            if hv <= target:
-                return hint, 0
-            best, best_viol, last_improvement = hint, hv, 0
+            best, best_viol = hint, hv
+            last_improvement = 0
             first_gain = max(hv, 1)
+            if verbose:
+                print(f"  seed bank baseline: range {hv:,}"
+                      f"{'   LEGAL' if hv <= target else ''}", flush=True)
 
     while time.time() < deadline:
         tries += 1
@@ -1090,9 +1090,12 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
                 "perimeter_km": p.perimeter_km, "range": max(p.dp) - min(p.dp)}
 
     # -- phase 1: is a legal map possible at all? ---------------------------
-    probe_budget = min(max(12.0, 0.30 * time_limit), 45.0)
+    # Short and patience-based: stops as soon as a legal map is found, not
+    # after a fixed time slice. The escalation to exact CP-SAT only happens
+    # if the heuristic truly can't find anything.
+    probe_budget = min(max(15.0, 0.15 * time_limit), 30.0)
     if verbose:
-        print(f"\nphase 1  feasibility probe ({probe_budget:.0f}s)")
+        print(f"\nphase 1  feasibility probe (patience {patience}, max {probe_budget:.0f}s)")
     plan, _ = generate(ia, k, target, mode, probe_budget, seed, radius,
                        verbose=verbose, workers=workers, patience=patience,
                        diminishing=diminishing, hint_asg=hint_asg)
@@ -1124,7 +1127,7 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
     info["start_cost"] = cost
     # The final proof runs on the improved map, whose band is usually wider than
     # the one we started from, so it needs a real slice rather than a token one.
-    reserve = min(max(25.0, 0.25 * time_limit), 90.0)
+    reserve = min(max(15.0, 0.10 * time_limit), 30.0)
     if verbose:
         s = snapshot(best)
         print(f"\nphase 2  ratchet (power {power:g}, "
@@ -1142,7 +1145,7 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
     while time.time() < deadline - reserve and r <= max_r:
         rung += 1
         left = deadline - reserve - time.time()
-        slice_s = max(10.0, min(left, 0.28 * time_limit))
+        slice_s = max(8.0, min(left, 25.0))
         w = shape_weights(best, power)
         verdict, cand, msg = band_optimize(best, target, mode, ideal, r,
                                            slice_s, workers, weights=w)
@@ -1196,7 +1199,9 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
     # -- phase 3: how good is this, provably? -------------------------------
     # Uniform weights here: the claim people care about is the statutory
     # 42.4(4)(b) perimeter test, not the slider-weighted objective.
-    left = max(8.0, deadline - time.time())
+    # Don't dump the entire remaining budget into the proof — it's a nice-to-have,
+    # not the main event. Cap it at the reserve amount.
+    left = max(8.0, min(deadline - time.time(), reserve))
     if verbose:
         print(f"\nphase 3  band-optimality proof ({left:.0f}s, total perimeter)")
     verdict, proved, msg = band_optimize(best, target, mode, ideal,
