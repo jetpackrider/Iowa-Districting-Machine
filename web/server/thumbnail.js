@@ -47,12 +47,13 @@ export function generateThumbnail(dataDir, assignment, outputPath) {
       .map((r) => "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z")
       .join("");
     const district = assignment[c.name];
-    const fill = district ? blend(PALETTE[(district - 1) % PALETTE.length]) : "#e0ddd6";
-    return `<path d="${d}" fill="${fill}" stroke="#fff" stroke-width="0.5"/>`;
+    const fill = district ? blend(PALETTE[(district - 1) % PALETTE.length]) : "#d0cdc6";
+    return `<path d="${d}" fill="${fill}" stroke="#3a3833" stroke-width="0.3"/>`;
   }).join("");
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
-    `<rect width="${W}" height="${H}" fill="#fff"/>${paths}</svg>`;
+  // No background rect — let the container CSS provide the background so the
+  // map is visible in both light and dark mode.
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${paths}</svg>`;
 
   fs.writeFileSync(outputPath, svg);
 }
