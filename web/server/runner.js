@@ -127,6 +127,7 @@ export function normalizeParams(raw = {}) {
     countyLabels: raw.countyLabels !== false,
     concurrency: clamp(int(raw.concurrency, 4), 1, 8),
     ratchet: raw.ratchet === true,
+    queen: raw.queen === true,
     // exponent of the power mean over per-district Polsby-Popper:
     // 1 = tidy the whole plan, high = fix the worst district
     shapePower: clamp(num(raw.shapePower, 3), 1, 16),
@@ -390,6 +391,7 @@ export class RunManager {
       args.push("--ratchet", "--shape-power", String(params.shapePower));
       if (params.proveEachRung) args.push("--prove-each-rung");
     }
+    if (params.queen) args.push("--queen");
 
     slot.status = "running";
     slot.startedAt = new Date().toISOString();

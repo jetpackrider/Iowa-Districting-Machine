@@ -7,6 +7,27 @@ import { int } from "../format.js";
 const W = 1000;
 const PAD = 8;
 
+// Area-weighted centroid of a polygon ring, so county labels sit where the
+// land actually is rather than at the average of the vertices (which drifts
+// toward whichever edge has the most points — usually a river boundary).
+function ringCentroid(ring) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0, n = ring.length - 1; i < n; i++) {
+    const [x0, y0] = ring[i], [x1, y1] = ring[i + 1];
+    const cross = x0 * y1 - x1 * y0;
+    a += cross;
+    cx += (x0 + x1) * cross;
+    cy += (y0 + y1) * cross;
+  }
+  a *= 0.5;
+  if (Math.abs(a) < 1e-6) {
+    // Degenerate: fall back to vertex average
+    const n = ring.length;
+    return [ring.reduce((s, p) => s + p[0], 0) / n, ring.reduce((s, p) => s + p[1], 0) / n];
+  }
+  return [cx / (6 * a), cy / (6 * a)];
+}
+
 export default function MapView({ outlines, assignment, pops, countyLabels = true }) {
   const [hover, setHover] = useState(null);
   const wrapRef = useRef(null);
@@ -18,14 +39,17 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
     const h = (maxy - miny) * s + PAD * 2;
     const px = (x) => PAD + (x - minx) * s;
     const py = (y) => PAD + (maxy - y) * s; // SVG y grows downward
-    const counties = outlines.counties.map((c) => ({
-      name: c.name,
-      d: c.rings
-        .map((r) => "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z")
-        .join(""),
-      cx: px(c.rings[0].reduce((a, p) => a + p[0], 0) / c.rings[0].length),
-      cy: py(c.rings[0].reduce((a, p) => a + p[1], 0) / c.rings[0].length),
-    }));
+    const counties = outlines.counties.map((c) => {
+      const [rx, ry] = ringCentroid(c.rings[0]);
+      return {
+        name: c.name,
+        d: c.rings
+          .map((r) => "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z")
+          .join(""),
+        cx: px(rx),
+        cy: py(ry),
+      };
+    });
     return { counties, height: h };
   }, [outlines]);
 

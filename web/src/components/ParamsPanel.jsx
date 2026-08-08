@@ -195,6 +195,19 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         <span>Label counties on the map</span>
       </label>
 
+      <label className="check">
+        <input type="checkbox" checked={params.queen} onChange={set("queen")} />
+        <span>Allow corner contiguity</span>
+      </label>
+      {params.queen ? (
+        <p className="note note-warn">
+          Counties meeting only at a corner will count as contiguous. Iowa Code
+          §42.4(2) says they don't, so the resulting maps are not strictly legal —
+          but this unlocks configurations that rook contiguity forbids, which
+          matters at high district counts.
+        </p>
+      ) : null}
+
       {!pf.ok ? <p className="alert alert-bad">{pf.message}</p> : null}
 
       <div className="actions">

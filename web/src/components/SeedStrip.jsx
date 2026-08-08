@@ -33,7 +33,7 @@ export default function SeedStrip({ record, selectedSeed, onSelect }) {
               type="button"
               className={`seed-card status-${s.status}${isSel ? " is-selected" : ""}`}
               onClick={() => onSelect(s.seed)}
-              disabled={!s.files?.png}
+              disabled={!s.files?.csv}
             >
               <div className="seed-card-top">
                 <span className="seed-name">seed {s.seed}</span>

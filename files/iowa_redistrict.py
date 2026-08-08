@@ -74,7 +74,7 @@ PALETTE = ["#4E79A7", "#F28E2B", "#59A14F", "#E15759", "#B07AA1", "#76B7B2",
 class Iowa:
     """County populations, rook adjacency, centroids, areas, boundary lengths."""
 
-    def __init__(self, datadir):
+    def __init__(self, datadir, queen=False):
         self.names, self.pop, self.x, self.y, self.area, self.perim = [], [], [], [], [], []
         with open(os.path.join(datadir, "iowa_counties.csv")) as fh:
             for row in csv.DictReader(fh):
@@ -98,6 +98,27 @@ class Iowa:
             adj[i].append(j)
             adj[j].append(i)
             self.blen[(i, j)] = self.blen[(j, i)] = km
+
+        # Iowa Code §42.4(2): corner-only touches are not contiguous. Queen
+        # mode overrides that for high-k maps where rook contiguity is too
+        # restrictive, or for anyone who wants to explore.
+        if queen:
+            corner_file = os.path.join(datadir, "iowa_corner_adjacency.json")
+            if os.path.exists(corner_file):
+                added = 0
+                for a, b in json.load(open(corner_file)):
+                    i, j = self.idx[a], self.idx[b]
+                    if j not in adj[i]:
+                        adj[i].append(j)
+                        adj[j].append(i)
+                        self.blen[(i, j)] = self.blen[(j, i)] = 0.0
+                        added += 1
+                print(f"queen contiguity: added {added} corner-only edges "
+                      f"(§42.4(2) override)")
+            else:
+                print("warning: --queen requested but iowa_corner_adjacency.json "
+                      "not found; using rook adjacency")
+
         self.adj = [tuple(a) for a in adj]
         if self.total != IOWA_TOTAL:
             print(f"warning: total is {self.total:,}, expected {IOWA_TOTAL:,}")
@@ -1182,6 +1203,11 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=0,
                     help="CP-SAT threads (default: one per core; use 1 for "
                          "reproducible runs)")
+    ap.add_argument("--queen", action="store_true",
+                    help="allow corner-only contiguity (queen adjacency). "
+                         "Iowa Code 42.4(2) says corners do not count, so the "
+                         "default is rook; this overrides it for high-k maps "
+                         "or exploration")
     ap.add_argument("--datadir", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "data"))
     ap.add_argument("--outdir", default="out")
@@ -1215,7 +1241,7 @@ def main(argv=None):
               f"    python export_geojson.py --datadir {args.datadir}\n")
         args.no_map = True
 
-    ia = Iowa(args.datadir)
+    ia = Iowa(args.datadir, queen=args.queen)
     k = args.districts
     ideal = ia.total / k
     print(f"Iowa 2020 population {ia.total:,} across {ia.n} counties")

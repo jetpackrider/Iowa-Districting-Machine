@@ -22,6 +22,7 @@ const DEFAULTS = {
   ratchet: false,
   shapePower: 3,
   proveEachRung: false,
+  queen: false,
 };
 
 export default function App() {
@@ -73,7 +74,7 @@ export default function App() {
 
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(Date.now()), 200);
     return () => clearInterval(t);
   }, [running]);
 
@@ -122,10 +123,15 @@ export default function App() {
     if (!record) return null;
     const seeds = record.seeds || [];
     const find = (n) => seeds.find((s) => s.seed === n);
+    // User selection always wins, even mid-run as the record updates
+    if (selectedSeed !== null) {
+      const s = find(selectedSeed);
+      if (s) return s;
+    }
     return (
-      (selectedSeed !== null && find(selectedSeed)) ||
       (record.bestSeed !== null && find(record.bestSeed)) ||
-      seeds.find((s) => s.files?.png) ||
+      seeds.find((s) => s.files?.csv) ||
+      seeds[0] ||
       null
     );
   }, [record, selectedSeed]);
