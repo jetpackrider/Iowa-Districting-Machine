@@ -131,6 +131,7 @@ export function normalizeParams(raw = {}) {
     concurrency: clamp(int(raw.concurrency, 4), 1, 8),
     ratchet: raw.ratchet === true,
     queen: raw.queen === true,
+    blocks: raw.blocks === true,
     // exponent of the power mean over per-district Polsby-Popper:
     // 1 = tidy the whole plan, high = fix the worst district
     shapePower: clamp(num(raw.shapePower, 3), 1, 16),
@@ -399,6 +400,7 @@ export class RunManager {
     }
     if (params.queen) args.push("--queen");
     if (params.diminishingReturns) args.push("--diminishing-returns");
+    if (params.blocks) args.push("--blocks");
     // Only the first seed gets the bank hint; the rest explore independently
     // so best-of-N actually produces diverse maps.
     if (slot.seed !== params.seed) args.push("--no-bank");

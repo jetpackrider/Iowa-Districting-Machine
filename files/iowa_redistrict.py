@@ -1388,6 +1388,11 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=0,
                     help="CP-SAT threads (default: one per core; use 1 for "
                          "reproducible runs)")
+    ap.add_argument("--blocks", action="store_true",
+                    help="use co-occurrence memory to pre-merge counties into "
+                         "blocks for faster seeding. Off by default because it "
+                         "reduces map diversity — the memory accumulates "
+                         "regardless, this flag only controls whether it is used")
     ap.add_argument("--no-bank", action="store_true",
                     help="do not load the seed bank for this run. Used for "
                          "seeds after the first in best-of-N so they explore "
@@ -1468,8 +1473,11 @@ def main(argv=None):
             hint_asg = None
 
     # Derive blocks from co-occurrence memory for a faster seed.
+    # Blocks are opt-in (--blocks flag): the memory accumulates on every
+    # legal run regardless, but using it reduces diversity because all seeds
+    # converge to the same structural basin.
     blocks = None
-    if not args.no_bank:
+    if args.blocks and not args.no_bank:
         blocks = derive_blocks(k, ia)
         if blocks:
             print(f"block memory: {len(blocks)} blocks from co-occurrence data "

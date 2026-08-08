@@ -144,6 +144,14 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         <span>Stop on diminishing returns</span>
       </label>
 
+      <label
+        className="check"
+        title="Use accumulated memory to pre-merge counties that tend to land in the same district, for faster seeding. Off by default because it reduces map diversity — the memory builds up regardless, this only controls whether it is used. Turn on when you want one good map fast; leave off when comparing seeds."
+      >
+        <input type="checkbox" checked={params.blocks} onChange={set("blocks")} />
+        <span>Use block memory (faster, less diverse)</span>
+      </label>
+
       <div className="row-2">
         <Field
           label="First seed"

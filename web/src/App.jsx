@@ -25,6 +25,7 @@ const DEFAULTS = {
   queen: false,
   patience: 5,
   diminishingReturns: false,
+  blocks: false,
 };
 
 export default function App() {
