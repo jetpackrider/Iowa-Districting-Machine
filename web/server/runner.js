@@ -11,6 +11,7 @@ import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { generateThumbnail } from "./thumbnail.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, "../..");
@@ -479,6 +480,21 @@ export class RunManager {
           if (fs.existsSync(f)) slot.files[key] = `/out/${held.record.id}/plan_${tag}.${ext}`;
         }
 
+        // Generate a thumbnail SVG from the assignment CSV.
+        const csvPath = path.join(dir, `plan_${tag}.csv`);
+        if (fs.existsSync(csvPath)) {
+          try {
+            const assignment = {};
+            for (const line of fs.readFileSync(csvPath, "utf8").trim().split("\n").slice(1)) {
+              const [county, district] = line.split(",");
+              if (county && district) assignment[county] = Number(district);
+            }
+            const thumbPath = path.join(dir, `plan_${tag}.svg`);
+            generateThumbnail(DATA_DIR, assignment, thumbPath);
+            slot.files.svg = `/out/${held.record.id}/plan_${tag}.svg`;
+          } catch { /* thumbnail is nice-to-have, not critical */ }
+        }
+
         if (code === EXIT_LEGAL) slot.status = "legal";
         else if (code === EXIT_NO_LEGAL_MAP) slot.status = "illegal";
         else slot.status = "error";
@@ -527,7 +543,7 @@ export function summarize(rec) {
     bestSeed: rec.bestSeed,
     legalCount: rec.seeds?.filter((s) => s.status === "legal").length ?? 0,
     seedCount: rec.seeds?.length ?? 0,
-    thumb: best?.files?.png ?? rec.seeds?.find((s) => s.files?.png)?.files?.png ?? null,
+    thumb: best?.files?.svg ?? rec.seeds?.find((s) => s.files?.svg)?.files?.svg ?? null,
     best: best?.derived ?? null,
   };
 }
