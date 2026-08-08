@@ -64,7 +64,12 @@ def compactness_floor(k):
     if k <= 3: return 0.18
     if k <= 4: return 0.13
     if k <= 5: return 0.10
-    return 0.08  # k=6 is the max with whole counties
+    if k <= 6: return 0.08
+    # With precinct splitting (k > 6), districts are smaller and can be
+    # more compact, but packing k of them into the state is harder.
+    if k <= 20: return 0.15
+    if k <= 50: return 0.20
+    return 0.25  # k up to 100 (Iowa House)
 
 
 # --------------------------------------------------------------------------- #
@@ -181,13 +186,37 @@ PALETTE = ["#4E79A7", "#F28E2B", "#59A14F", "#E15759", "#B07AA1", "#76B7B2",
 
 # --------------------------------------------------------------------------- #
 class Iowa:
-    """County populations, rook adjacency, centroids, areas, boundary lengths."""
+    """Loads either county or precinct data and builds the adjacency graph.
 
-    def __init__(self, datadir, queen=False):
+    The unit parameter selects the data files:
+      "counties"  → iowa_counties.csv + iowa_adjacency.json
+      "precincts" → iowa_precincts.csv + iowa_precincts_adjacency.json
+
+    Everything downstream (Plan, generate, anneal, polish, repair, ratchet)
+    is graph-generic — it works on any set of nodes and edges.
+    """
+
+    def __init__(self, datadir, queen=False, unit="counties"):
+        self.unit = unit
         self.names, self.pop, self.x, self.y, self.area, self.perim = [], [], [], [], [], []
-        with open(os.path.join(datadir, "iowa_counties.csv")) as fh:
+
+        if unit == "precincts":
+            csv_file = os.path.join(datadir, "iowa_precincts.csv")
+            adj_file = os.path.join(datadir, "iowa_precincts_adjacency.json")
+            name_col = "precinct"
+        else:
+            csv_file = os.path.join(datadir, "iowa_counties.csv")
+            adj_file = os.path.join(datadir, "iowa_adjacency.json")
+            name_col = "county"
+
+        # Which county each unit belongs to. For counties that is the unit
+        # itself; for precincts it is the parent, which is what lets a
+        # legislative map report how many counties it had to split.
+        self.county = []
+        with open(csv_file) as fh:
             for row in csv.DictReader(fh):
-                self.names.append(row["county"])
+                self.names.append(row[name_col])
+                self.county.append(row.get("county", row[name_col]))
                 self.pop.append(int(row["population"]))
                 self.x.append(float(row["x_utm"]))
                 self.y.append(float(row["y_utm"]))
@@ -200,10 +229,14 @@ class Iowa:
 
         adj = [[] for _ in range(self.n)]
         self.blen = {}
-        for rec in json.load(open(os.path.join(datadir, "iowa_adjacency.json"))):
-            a, b = rec[0], rec[1]
+        for rec in json.load(open(adj_file)):
             km = float(rec[2]) if len(rec) > 2 else 1.0
-            i, j = self.idx[a], self.idx[b]
+            if unit == "precincts":
+                # Precinct adjacency uses integer indices
+                i, j = int(rec[0]), int(rec[1])
+            else:
+                # County adjacency uses name strings
+                i, j = self.idx[rec[0]], self.idx[rec[1]]
             adj[i].append(j)
             adj[j].append(i)
             self.blen[(i, j)] = self.blen[(j, i)] = km
@@ -231,6 +264,44 @@ class Iowa:
         self.adj = [tuple(a) for a in adj]
         if self.total != IOWA_TOTAL:
             print(f"warning: total is {self.total:,}, expected {IOWA_TOTAL:,}")
+
+    def subgraph(self, members):
+        """A standalone Iowa over `members` only, re-indexed from zero.
+
+        Bisection solves each sub-region with the same machinery as the whole
+        state, so a region has to look like an Iowa. Edges leaving the subset
+        are dropped: from inside the region those are outer boundary, exactly
+        as the state border is for the full problem. `parent` maps local
+        indices back so the caller can stitch the answer together.
+        """
+        members = sorted(members)
+        remap = {c: i for i, c in enumerate(members)}
+        sub = object.__new__(Iowa)
+        sub.unit = self.unit
+        sub.parent = members
+        sub.names = [self.names[c] for c in members]
+        sub.county = [self.county[c] for c in members]
+        sub.pop = [self.pop[c] for c in members]
+        sub.x = [self.x[c] for c in members]
+        sub.y = [self.y[c] for c in members]
+        sub.area = [self.area[c] for c in members]
+        sub.perim = [self.perim[c] for c in members]
+        sub.n = len(members)
+        sub.total = sum(sub.pop)
+        sub.idx = {n: i for i, n in enumerate(sub.names)}
+        sub.state_perim = sum(sub.perim)
+
+        adj = [[] for _ in range(sub.n)]
+        sub.blen = {}
+        for c in members:
+            i = remap[c]
+            for v in self.adj[c]:
+                j = remap.get(v)
+                if j is not None:
+                    adj[i].append(j)
+                    sub.blen[(i, j)] = sub.blen[(j, i)] = self.blen[(c, v)]
+        sub.adj = [tuple(a) for a in adj]
+        return sub
 
     def connected(self, members):
         if not members:
@@ -1017,18 +1088,22 @@ def _min_enclosing_circle(points, rng):
 
 
 class Geo:
-    """County outlines, read from plain JSON.
+    """Outlines for Reock and the optional PNG, read from plain JSON.
 
-    Only Reock needs geometry now, and a minimum enclosing circle over the
-    district's vertices gives it exactly — the circle that bounds a polygon is
-    the one that bounds its vertices. Area comes from the county table, so this
-    file is never the source of a reported area or perimeter.
+    For counties: iowa_counties.geojson
+    For precincts: iowa_precincts.geojson
     """
 
     def __init__(self, ia: Iowa, datadir):
-        with open(os.path.join(datadir, "iowa_counties.geojson")) as fh:
+        if ia.unit == "precincts":
+            gj_path = os.path.join(datadir, "iowa_precincts.geojson")
+            key = "precincts"
+        else:
+            gj_path = os.path.join(datadir, "iowa_counties.geojson")
+            key = "counties"
+        with open(gj_path) as fh:
             blob = json.load(fh)
-        by_name = {c["name"]: c["rings"] for c in blob["counties"]}
+        by_name = {c["name"]: c["rings"] for c in blob[key]}
         missing = [n for n in ia.names if n not in by_name]
         if missing:
             raise ValueError(f"geojson is missing {len(missing)} counties: "
@@ -1343,6 +1418,384 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
     return best, info
 
 
+# --------------------------------------------------------------------------- #
+# Recursive bisection: state-legislative maps.
+#
+# At k >= 7 no whole-county map exists — Polk alone outgrows a district — so
+# legislative maps must cut counties and the atomic unit becomes the precinct.
+# Searching 2,536 precincts flat does not work. seed_plan merges 2,536
+# singletons into k groups the anneal cannot rebalance, and the resulting
+# repair band runs to ~650 precincts, far past what CP-SAT will close: a k=50
+# run leaves districts ranging from about 1,400 to 87,000 people.
+#
+# Bisection sidesteps that. Splitting a region holding kk districts into parts
+# holding kk//2 and the rest is a two-way cut, the easiest partition problem
+# there is, and it bottoms out at single districts in about log2(k) levels.
+# Contiguity holds by construction rather than by constraint: each part is
+# grown outward from one seed, so it is connected before anything checks it.
+#
+# It also gives nesting for free. Iowa's House districts sit two to a Senate
+# district, so a 100-district map is the 50-district map with one more level
+# of recursion — which is how the state itself draws them.
+COUNTY_SPLIT_PENALTY = 6.0   # how much dearer an intra-county cut is
+BISECT_DRIFT = 0.5           # share of its band an interior region may use
+
+
+# --------------------------------------------------------------------------- #
+def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
+    """Grow one connected part of `sub` to about `aim` people.
+
+    Growth is Prim-like along a swept direction: start at the far end of an
+    axis, then repeatedly absorb whichever untaken neighbour sits nearest
+    along it. The part is connected at every step. Its complement is not
+    guaranteed connected, so that is checked and the direction retried.
+
+    Returns up to `want` distinct candidates as (part, pop), closest to `aim`
+    first. More than one matters because a cut that is legal here can still
+    leave a child that cannot be cut at all, and the only way back out is to
+    have another direction to try.
+    """
+    import heapq
+    everything = set(range(sub.n))
+    found = {}
+    for t in range(tries):
+        # Sweep evenly over half the compass, then jitter the rest, so a
+        # region whose natural cut runs diagonally is not forced N-S or E-W.
+        theta = math.pi * t / tries
+        if t >= tries // 2:
+            theta += rng.random() * math.pi / tries
+        ux, uy = math.cos(theta), math.sin(theta)
+        # Sort by the county's position first and the precinct's own position
+        # only to break ties inside a county. The sweep then takes counties
+        # whole and reaches for precincts only where the population target
+        # happens to land mid-county. §42.4(3) asks for whole counties as far
+        # as equal population allows, and cutting purely on precinct geometry
+        # splits far more of them than it needs to.
+        cx, cy = {}, {}
+        for c in range(sub.n):
+            key = sub.county[c]
+            cx.setdefault(key, []).append(sub.x[c])
+            cy.setdefault(key, []).append(sub.y[c])
+        cproj = {key: (sum(cx[key]) / len(cx[key]) * ux
+                       + sum(cy[key]) / len(cy[key]) * uy) for key in cx}
+        proj = [(cproj[sub.county[c]], sub.x[c] * ux + sub.y[c] * uy)
+                for c in range(sub.n)]
+
+        start = min(range(sub.n), key=lambda c: proj[c])
+        part, pop = set(), 0
+        heap, seen = [(proj[start], start)], {start}
+        while heap and pop < aim:
+            _, c = heapq.heappop(heap)
+            part.add(c)
+            pop += sub.pop[c]
+            for v in sub.adj[c]:
+                if v not in seen:
+                    seen.add(v)
+                    heapq.heappush(heap, (proj[v], v))
+
+        rest = everything - part
+        if not part or not rest or not sub.connected(rest):
+            continue
+        found.setdefault(frozenset(part), pop)
+    ranked = sorted(found.items(), key=lambda kv: abs(kv[1] - aim))
+    return [(set(p), pop) for p, pop in ranked[:want]]
+
+
+def _refine_two_way(sub: Iowa, part, win, radius, seconds, workers):
+    """Shift precincts across the seam until both sides land inside `win`.
+
+    The frozen-core idea from repair(), narrowed to two sides: everything more
+    than `radius` steps from the seam keeps its side, and CP-SAT re-decides
+    only the band. Contiguity uses the same level/parent rule — a reassigned
+    precinct needs a same-side neighbour that is either frozen or strictly
+    closer to that side's core.
+
+    `win` is ((lo, hi) for side A, (lo, hi) for side B). Returns the new part
+    or None.
+    """
+    try:
+        from ortools.sat.python import cp_model
+    except ImportError:
+        return None
+
+    side = [0 if c in part else 1 for c in range(sub.n)]
+    mem = [set(part), set(range(sub.n)) - set(part)]
+
+    band = {c for c in range(sub.n) if any(side[v] != side[c] for v in sub.adj[c])}
+    for _ in range(radius - 1):
+        band |= {v for c in list(band) for v in sub.adj[c]}
+
+    for s in (0, 1):
+        core = mem[s] - band
+        # Give back the most deeply embedded band members first — they are the
+        # ones whose loss disconnects the core.
+        interior = sorted(mem[s] & band,
+                          key=lambda c: -sum(1 for v in sub.adj[c] if side[v] == s))
+        while interior and (not core or not sub.connected(core)):
+            band.discard(interior.pop(0))
+            core = mem[s] - band
+        if not core or not sub.connected(core):
+            return None
+
+    free = sorted(band)
+    if not free:
+        return None
+    base = [sum(sub.pop[c] for c in mem[s] - band) for s in (0, 1)]
+
+    m = cp_model.CpModel()
+    x = {(c, s): m.NewBoolVar(f"x{c}_{s}") for c in free for s in (0, 1)}
+    for c in free:
+        m.AddExactlyOne(x[c, s] for s in (0, 1))
+    for s in (0, 1):
+        tot = base[s] + sum(sub.pop[c] * x[c, s] for c in free)
+        m.Add(tot >= win[s][0])
+        m.Add(tot <= win[s][1])
+
+    lvl = {c: m.NewIntVar(1, len(free), f"l{c}") for c in free}
+    for c in free:
+        for s in (0, 1):
+            support = []
+            for v in sub.adj[c]:
+                if v not in band:
+                    if side[v] == s:
+                        support.append(None)   # frozen neighbour already here
+                else:
+                    b = m.NewBoolVar(f"s{c}_{v}_{s}")
+                    m.AddImplication(b, x[v, s])
+                    m.Add(lvl[v] + 1 <= lvl[c]).OnlyEnforceIf(b)
+                    support.append(b)
+            if any(t is None for t in support):
+                continue                        # trivially supportable
+            if not support:
+                m.Add(x[c, s] == 0)
+            else:
+                m.AddBoolOr(support).OnlyEnforceIf(x[c, s])
+
+    # The swept shape is already compact, so disturb it as little as possible.
+    m.Minimize(sum(1 - x[c, side[c]] for c in free))
+    for c in free:
+        m.AddHint(x[c, side[c]], 1)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = seconds
+    solver.parameters.num_workers = workers
+    if solver.Solve(m) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+
+    out = {c for c in range(sub.n) if side[c] == 0} - set(free)
+    out |= {c for c in free if solver.Value(x[c, 0])}
+    rest = set(range(sub.n)) - out
+    if not out or not rest or not sub.connected(out) or not sub.connected(rest):
+        return None
+    return out
+
+
+def _exact_two_way(sub: Iowa, win, seconds, workers, hint=None):
+    """Cut a whole region in two, exactly, with CP-SAT.
+
+    This is the base of the recursion. Near the bottom the region is small
+    enough to model outright, which matters because that is also where the
+    window is tightest — one district either side, a window barely wider than
+    a single precinct — and where the band refinement runs out of room: the
+    seam reaches every node, so no frozen core survives to anchor it.
+
+    Contiguity is single-commodity flow, the encoding exact_feasible uses.
+    Each side has one root, every other member of it absorbs one unit, and
+    flow may not cross an edge whose endpoints sit on different sides.
+    """
+    try:
+        from ortools.sat.python import cp_model
+    except ImportError:
+        return None
+
+    n = sub.n
+    m = cp_model.CpModel()
+    x = {(c, s): m.NewBoolVar(f"x{c}_{s}") for c in range(n) for s in (0, 1)}
+    for c in range(n):
+        m.AddExactlyOne(x[c, s] for s in (0, 1))
+    for s in (0, 1):
+        tot = sum(sub.pop[c] * x[c, s] for c in range(n))
+        m.Add(tot >= win[s][0])
+        m.Add(tot <= win[s][1])
+
+    root = {(c, s): m.NewBoolVar(f"r{c}_{s}") for c in range(n) for s in (0, 1)}
+    arcs = [(u, v) for u in range(n) for v in sub.adj[u]]
+    f = {(u, v, s): m.NewIntVar(0, n, f"f{u}_{v}_{s}") for u, v in arcs for s in (0, 1)}
+    for s in (0, 1):
+        m.AddExactlyOne(root[c, s] for c in range(n))
+        for u, v in arcs:
+            m.Add(f[u, v, s] == 0).OnlyEnforceIf(x[u, s].Not())
+            m.Add(f[u, v, s] == 0).OnlyEnforceIf(x[v, s].Not())
+        for c in range(n):
+            m.AddImplication(root[c, s], x[c, s])
+            inflow = sum(f[v, c, s] for v in sub.adj[c])
+            outflow = sum(f[c, v, s] for v in sub.adj[c])
+            m.Add(inflow - outflow == x[c, s]).OnlyEnforceIf(root[c, s].Not())
+
+    # Shortest seam, so the two halves come out compact rather than merely
+    # legal. §42.4(4) judges districts one at a time, and a ragged cut here is
+    # a ragged district that no later pass can undo.
+    cut_terms = []
+    for u in range(n):
+        for v in sub.adj[u]:
+            if v <= u:
+                continue
+            b = m.NewBoolVar(f"cut{u}_{v}")
+            m.Add(b >= x[u, 0] - x[v, 0])
+            m.Add(b >= x[v, 0] - x[u, 0])
+            w = sub.blen.get((u, v), 1.0) * 100
+            # An edge inside a county costs more to cut than one between
+            # counties, so the same objective that shortens the seam also
+            # steers it onto county lines wherever it has the choice.
+            if sub.county[u] == sub.county[v]:
+                w *= COUNTY_SPLIT_PENALTY
+            cut_terms.append(int(round(w)) * b)
+    if cut_terms:
+        m.Minimize(sum(cut_terms))
+
+    if hint is not None:
+        for c in range(n):
+            m.AddHint(x[c, 0], 1 if c in hint else 0)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = seconds
+    solver.parameters.num_workers = workers
+    if solver.Solve(m) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+
+    out = {c for c in range(n) if solver.Value(x[c, 0])}
+    rest = set(range(n)) - out
+    if not out or not rest or not sub.connected(out) or not sub.connected(rest):
+        return None
+    return out
+
+
+def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
+                       radius=2, verbose=True, exact_max=600):
+    """Draw k districts by splitting the state in half, then halving again.
+
+    Returns (asg, info). asg is None when some region could not be cut inside
+    the population window; info carries the reason and the level it failed at,
+    because that is what tells you whether to loosen the tolerance or raise k.
+    """
+    # Bisection needs every district inside one shared band, not merely inside
+    # its own tolerance. pop_window bounds each district against ideal, which
+    # under a range rule lets two districts sit at opposite edges and blow the
+    # range at twice the slack — a k=50 run comes out at 1,017 against a 638
+    # target that way. A band exactly `target` wide, centred on ideal, makes
+    # the range constraint hold by construction. It is sufficient rather than
+    # necessary, so it gives up a little reach in exchange for never having to
+    # check the halves against each other across the recursion.
+    ideal = ia.total / k
+    if mode == "range":
+        lo = int(math.floor(ideal - target / 2))
+        hi = int(math.ceil(ideal + target / 2))
+    else:
+        lo, hi = pop_window(ia, k, target, mode)
+    # How far a whole region may sit from its ideal. A leaf gets the full
+    # band, because that is the legal requirement and nothing below it needs
+    # room. Every region above a leaf is held to a fraction of it, which is
+    # what reserves slack for the cuts still to come: a region allowed to
+    # drift to the edge of its band hands its children a window narrower than
+    # a single precinct, and the recursion dies at the bottom with nowhere to
+    # put the error. Holding interior regions to half their band guarantees
+    # each leaf split still has half the band to work with.
+    half = (hi - lo) / 2.0
+
+    def region_window(kk):
+        if kk == 1:
+            return lo, hi
+        return (int(math.floor(kk * ideal - kk * half * BISECT_DRIFT)),
+                int(math.ceil(kk * ideal + kk * half * BISECT_DRIFT)))
+
+    rng = random.Random(seed)
+    asg = [0] * ia.n
+    label = [0]
+    deadline = time.time() + seconds
+    info = {"levels": [], "failure": None}
+
+    def rec(members, kk, depth):
+        if kk == 1:
+            d = label[0]
+            label[0] += 1
+            for c in members:
+                asg[c] = d
+            return True
+        if time.time() > deadline:
+            info["failure"] = f"out of time at depth {depth} (region of {kk} districts)"
+            return False
+
+        sub = ia.subgraph(members)
+        ka, kb = kk // 2, kk - kk // 2
+        pop = sub.total
+        a_lo, a_hi = region_window(ka)
+        b_lo, b_hi = region_window(kb)
+        win_a = (max(a_lo, pop - b_hi), min(a_hi, pop - b_lo))
+        win_b = (pop - win_a[1], pop - win_a[0])
+        # Aim at the half's own ideal, not at a proportional share of whatever
+        # this region happens to hold. Proportional aiming carries a region's
+        # error all the way down and spends the leaf's entire window on it.
+        aim = min(max(int(round(ka * ideal)), win_a[0]), win_a[1])
+        if win_a[0] > win_a[1]:
+            info["failure"] = (
+                f"no legal split of a {pop:,}-person region into {ka}+{kb} "
+                f"districts at depth {depth}: the halves cannot both stay "
+                f"inside {lo:,}-{hi:,} per district")
+            return False
+
+        # Build a shortlist of cuts, cheapest method first: sweeps that already
+        # land in the window, then sweeps nudged into it by CP-SAT across a
+        # frozen seam, then an exact model of the whole region. Cost climbs
+        # steeply along that path, so each stage only runs if the one before
+        # it came up short.
+        cands = []
+        swept = _grow_part(sub, aim, rng)
+        for part, ppop in swept:
+            if win_a[0] <= ppop <= win_a[1]:
+                cands.append((part, ppop))
+        if len(cands) < 2:
+            budget = max(5.0, min(30.0, deadline - time.time()))
+            for part, _ in swept[:2]:
+                fixed = _refine_two_way(sub, part, (win_a, win_b), radius,
+                                        budget, workers)
+                if fixed is not None:
+                    cands.append((fixed, sum(sub.pop[c] for c in fixed)))
+        if not cands and sub.n <= exact_max:
+            budget = max(10.0, min(120.0, deadline - time.time()))
+            fixed = _exact_two_way(sub, (win_a, win_b), budget, workers,
+                                   hint=swept[0][0] if swept else None)
+            if fixed is not None:
+                cands.append((fixed, sum(sub.pop[c] for c in fixed)))
+        if not cands:
+            info["failure"] = (
+                f"could not cut a {pop:,}-person region into {ka}+{kb} "
+                f"districts at depth {depth}")
+            return False
+
+        # A cut can be legal here and still strand a child that cannot be cut
+        # at all — 21 lumpy precincts with no contiguous subset near half their
+        # population. Nothing downstream can recover from that, so on failure
+        # the labels are rolled back and the next candidate tried.
+        saved_label = label[0]
+        for part, ppop in cands:
+            left = [sub.parent[c] for c in sorted(part)]
+            right = [sub.parent[c] for c in range(sub.n) if c not in part]
+            if rec(left, ka, depth + 1) and rec(right, kb, depth + 1):
+                if verbose and depth <= 2:
+                    print(f"    depth {depth}: {pop:,} -> {ppop:,} ({ka}d) + "
+                          f"{pop - ppop:,} ({kb}d)")
+                info["levels"].append({"depth": depth, "ka": ka, "kb": kb,
+                                       "pop_a": ppop, "pop_b": pop - ppop})
+                return True
+            label[0] = saved_label
+            if time.time() > deadline:
+                break
+        return False
+
+    ok = rec(list(range(ia.n)), k, 0)
+    return (asg if ok else None), info
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Generate a legal Iowa congressional map from whole counties.")
@@ -1397,6 +1850,20 @@ def main(argv=None):
                     help="do not load the seed bank for this run. Used for "
                          "seeds after the first in best-of-N so they explore "
                          "independently")
+    ap.add_argument("--bisect", action="store_true",
+                    help="draw the map by recursive bisection instead of "
+                         "anneal+repair. Splits the state in half, then halves "
+                         "again, down to single districts. This is the only "
+                         "method that works at legislative k: the flat search "
+                         "stalls with a repair band it cannot close. Implied "
+                         "by --unit precincts unless --flat is given")
+    ap.add_argument("--flat", action="store_true",
+                    help="force the anneal+repair search even at precinct "
+                         "scale, where it is not expected to find a legal map")
+    ap.add_argument("--unit", choices=["counties", "precincts"], default="counties",
+                    help="atomic unit for districting: counties (congressional, "
+                         "k <= 6) or precincts (state legislature, k > 6). "
+                         "Precincts allow splitting counties")
     ap.add_argument("--queen", action="store_true",
                     help="allow corner-only contiguity (queen adjacency). "
                          "Iowa Code 42.4(2) says corners do not count, so the "
@@ -1414,6 +1881,11 @@ def main(argv=None):
                          "unaffected")
     ap.add_argument("--no-county-labels", action="store_true")
     args = ap.parse_args(argv)
+    # Precinct scale is legislative scale, and the flat search does not reach a
+    # legal map there, so bisection is the default rather than something the
+    # caller has to know to ask for.
+    if args.unit == "precincts" and not args.flat:
+        args.bisect = True
     if args.workers <= 0:
         args.workers = default_workers(1)
 
@@ -1435,10 +1907,10 @@ def main(argv=None):
               f"    python export_geojson.py --datadir {args.datadir}\n")
         args.no_map = True
 
-    ia = Iowa(args.datadir, queen=args.queen)
+    ia = Iowa(args.datadir, queen=args.queen, unit=args.unit)
     k = args.districts
     ideal = ia.total / k
-    print(f"Iowa 2020 population {ia.total:,} across {ia.n} counties")
+    print(f"Iowa 2020 population {ia.total:,} across {ia.n} {ia.unit}")
     print(f"k = {k} -> ideal district population {ideal:,.2f}")
     print(f"target: {args.deviation_mode} deviation <= {args.max_deviation:,} people")
     print(f"(Iowa Code 42.4(1) statutory ceiling is 1% of ideal = "
@@ -1483,7 +1955,26 @@ def main(argv=None):
             print(f"block memory: {len(blocks)} blocks from co-occurrence data "
                   f"(reducing seed from {ia.n} entities)")
 
-    if args.ratchet:
+    if args.bisect:
+        print(f"\nrecursive bisection ({ia.n} {ia.unit} -> {k} districts)\n")
+        asg, bis_info = solve_by_bisection(
+            ia, k, args.max_deviation, args.deviation_mode, args.seed,
+            args.time_limit, workers=args.workers,
+            # Not --band-radius: that tunes the flat search's repair band,
+            # where 1 is a sensible default over 99 counties. A seam between
+            # two halves of the state needs at least a ring either side to
+            # have anything to trade, and starving it here just pushes the
+            # work onto the exact solver — 121s instead of 2s at k=50.
+            radius=max(2, args.band_radius))
+        if asg is None:
+            print(f"\nNO LEGAL MAP: {bis_info['failure']}\n")
+            print("At this k the precinct is the limit, not the search. A "
+                  "district holds only a few dozen precincts, so the halves "
+                  "have to land in a window narrower than one of them. Raise "
+                  "--max-deviation, or lower k.")
+            return 2
+        plan, tries = Plan(ia, asg, k), 1
+    elif args.ratchet:
         plan, ratchet_info = ratchet(
             ia, k, args.max_deviation, args.deviation_mode, args.shape_power,
             args.time_limit, args.seed, args.band_radius, args.workers,
@@ -1514,7 +2005,7 @@ def main(argv=None):
 
     print(f"\n{'LEGAL MAP FOUND' if legal else 'NO LEGAL MAP WITHIN BUDGET'}"
           f"   ({tries} attempt(s), {time.time() - t0:.1f}s)\n")
-    hdr = (f"{'dist':>4} {'population':>12} {'dev from ideal':>15} {'counties':>9} "
+    hdr = (f"{'dist':>4} {'population':>12} {'dev from ideal':>15} {ia.unit:>9} "
            f"{'L-W km':>8} {'PolsPop':>8}")
     print(hdr + ("   Reock" if geo else ""))
     for d in sorted(range(k), key=lambda d: -plan.dp[d]):
