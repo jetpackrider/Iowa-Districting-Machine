@@ -245,6 +245,28 @@ export class RunManager {
     return this.live.get(id)?.emitter ?? null;
   }
 
+  /** Generate SVG thumbnails for runs that predate the feature. */
+  _backfillThumbs(rec) {
+    const dir = path.join(OUT_ROOT, rec.id);
+    for (const slot of rec.seeds ?? []) {
+      if (slot.files?.svg) continue;
+      const tag = tagFor(rec.params, slot.seed);
+      const csvPath = path.join(dir, `plan_${tag}.csv`);
+      if (!fs.existsSync(csvPath)) continue;
+      try {
+        const assignment = {};
+        for (const line of fs.readFileSync(csvPath, "utf8").trim().split("\n").slice(1)) {
+          const [county, district] = line.split(",");
+          if (county && district) assignment[county] = Number(district);
+        }
+        const svgPath = path.join(dir, `plan_${tag}.svg`);
+        generateThumbnail(DATA_DIR, assignment, svgPath);
+        slot.files = slot.files || {};
+        slot.files.svg = `/out/${rec.id}/plan_${tag}.svg`;
+      } catch { /* nice-to-have */ }
+    }
+  }
+
   list() {
     let dirs = [];
     try {
@@ -258,8 +280,9 @@ export class RunManager {
     for (const id of dirs) {
       const rec = readRunFromDisk(id);
       if (!rec) continue;
-      // A run marked running that we are not tracking died with a previous server.
       if (rec.status === "running" && !this.live.has(id)) rec.status = "interrupted";
+      // Backfill SVG thumbnails for runs made before the feature existed.
+      this._backfillThumbs(rec);
       out.push(summarize(rec));
     }
     return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
