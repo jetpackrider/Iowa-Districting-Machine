@@ -175,6 +175,8 @@ function derive(metrics) {
     reockMin: reock.length ? Math.min(...reock) : null,
     shapeCost: metrics.shape_cost ?? null,
     shapePower: metrics.shape_power ?? null,
+    compactnessFloor: metrics.compactness_floor ?? null,
+    meetsFloor: metrics.meets_floor ?? null,
     ratchet: r && {
       rungs: r.rungs?.length ?? 0,
       accepted: r.rungs?.filter((x) => x.accepted).length ?? 0,

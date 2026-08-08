@@ -1,7 +1,7 @@
 import { districtColor } from "../palette.js";
 import { dec, int, signed } from "../format.js";
 
-function Tile({ label, value, unit, sub }) {
+function Tile({ label, value, unit, sub, floor, meets }) {
   return (
     <div className="tile">
       <span className="tile-label">{label}</span>
@@ -10,6 +10,11 @@ function Tile({ label, value, unit, sub }) {
         {unit ? <em className="tile-unit">{unit}</em> : null}
       </span>
       {sub ? <span className="tile-sub">{sub}</span> : null}
+      {floor != null ? (
+        <span className={`tile-floor ${meets ? "pass" : "fail"}`}>
+          {meets ? "✓" : "⚠"} floor {dec(floor, 2)}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -66,6 +71,8 @@ export default function Metrics({ seed }) {
           label="Worst district"
           value={hasShape ? dec(d.ppMin) : "—"}
           sub={hasShape ? `Polsby-Popper · mean ${dec(d.ppMean)}` : "unavailable"}
+          floor={hasShape ? d.compactnessFloor : null}
+          meets={hasShape ? d.meetsFloor : null}
         />
         <Tile
           label="Perimeter"

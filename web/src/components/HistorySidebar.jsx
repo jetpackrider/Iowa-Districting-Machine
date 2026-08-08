@@ -1,12 +1,46 @@
 import { ago, dec, int } from "../format.js";
 
+// Scan history for the best legal result per k value.
+function bestPerK(runs) {
+  const best = new Map();
+  for (const r of runs) {
+    if (r.status !== "done" || !r.best) continue;
+    const k = r.params?.k;
+    if (!best.has(k) || r.best.ppMin > best.get(k).best.ppMin) {
+      best.set(k, r);
+    }
+  }
+  return [...best.entries()].sort((a, b) => a[0] - b[0]);
+}
+
 export default function HistorySidebar({ runs, currentId, onOpen, onDelete }) {
+  const registry = bestPerK(runs);
+
   return (
     <aside className="panel history">
       <div className="panel-head">
         <h2 className="panel-title">History</h2>
         <span className="panel-meta">{runs.length}</span>
       </div>
+
+      {registry.length > 0 ? (
+        <div className="registry">
+          <div className="registry-title">Best results</div>
+          {registry.map(([k, r]) => (
+            <button
+              key={k}
+              type="button"
+              className={`registry-item${r.id === currentId ? " is-current" : ""}`}
+              onClick={() => onOpen(r.id)}
+              title={`k=${k}: worst-district PP ${dec(r.best.ppMin, 3)}, range ${int(r.best.range)}`}
+            >
+              <span className="registry-k">k={k}</span>
+              <span className="registry-pp">{dec(r.best.ppMin, 3)}</span>
+              <span className="registry-range">{int(r.best.range)}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {runs.length === 0 ? (
         <p className="history-empty">Past runs collect here, so you can compare seeds.</p>

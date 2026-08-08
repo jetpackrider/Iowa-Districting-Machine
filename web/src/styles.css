@@ -440,3 +440,18 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .theme-toggle:hover { border-color: var(--accent); }
 
 .district-edges { color: var(--map-district-border); }
+
+.tile-floor { display: block; font-size: 10.5px; font-weight: 600; margin-top: 4px; }
+.tile-floor.pass { color: var(--good); }
+.tile-floor.fail { color: var(--warn); }
+
+/* ------------------------------------------------------------- registry */
+
+.registry { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.registry-title { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-3); margin-bottom: 6px; }
+.registry-item { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; width: 100%; padding: 5px 8px; background: none; border: 0; border-radius: 6px; cursor: pointer; font: inherit; color: inherit; text-align: left; align-items: baseline; }
+.registry-item:hover { background: var(--page); }
+.registry-item.is-current { background: var(--accent-soft); }
+.registry-k { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.registry-pp { font: 600 12px var(--mono); color: var(--good); }
+.registry-range { font: 500 11px var(--mono); color: var(--ink-3); }

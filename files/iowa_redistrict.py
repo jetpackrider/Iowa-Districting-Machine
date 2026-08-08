@@ -53,6 +53,20 @@ CAP_WEIGHT = 20_000.0     # ratchet ceiling: strong enough that the cap binds
 IOWA_TOTAL = 3_190_369
 
 
+def compactness_floor(k):
+    """A minimum worst-district Polsby-Popper that a reasonable k-district
+    Iowa map should meet. More districts = smaller districts = harder to be
+    compact, so the floor scales down with k.
+
+    These are advisory, not legal requirements — Iowa's enacted k=4 map has a
+    worst-district PP around 0.12-0.13. The floor is set just below that.
+    """
+    if k <= 3: return 0.18
+    if k <= 4: return 0.13
+    if k <= 5: return 0.10
+    return 0.08  # k=6 is the max with whole counties
+
+
 def default_workers(share=1):
     """CP-SAT threads for one process, given how many run concurrently.
 
@@ -1363,6 +1377,8 @@ def main(argv=None):
     st = measure(ia, plan, geo)
     st["shape_power"] = args.shape_power if args.ratchet else None
     st["shape_cost"] = plan.shape_cost(args.shape_power)
+    st["compactness_floor"] = compactness_floor(k)
+    st["meets_floor"] = legal and min(st["polsby_popper"]) >= st["compactness_floor"]
     if ratchet_info is not None:
         st["ratchet"] = ratchet_info
 
@@ -1392,6 +1408,13 @@ def main(argv=None):
           f"{'PASS' if st['max_dev'] <= 0.01 * ideal else 'FAIL'}")
     print(f"worst district     Polsby-Popper {min(st['polsby_popper']):.3f} "
           f"(mean {sum(st['polsby_popper']) / k:.3f})")
+    floor = compactness_floor(k)
+    worst_pp = min(st["polsby_popper"])
+    if legal:
+        if worst_pp >= floor:
+            print(f"compactness floor  PASS (worst PP {worst_pp:.3f} >= {floor:.2f})")
+        else:
+            print(f"compactness floor  BELOW STANDARD (worst PP {worst_pp:.3f} < {floor:.2f})")
     if ratchet_info is not None:
         acc = sum(1 for r in ratchet_info["rungs"] if r["accepted"])
         sc, fc = ratchet_info["start_cost"], ratchet_info["final_cost"]
