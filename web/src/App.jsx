@@ -7,6 +7,7 @@ import RatchetPanel from "./components/RatchetPanel.jsx";
 import LogPane from "./components/LogPane.jsx";
 import HistorySidebar from "./components/HistorySidebar.jsx";
 import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun } from "./api.js";
+import { loadOutlines } from "./outlines.js";
 import { duration } from "./format.js";
 
 const DEFAULTS = {
@@ -38,6 +39,12 @@ export default function App() {
   const [error, setError] = useState(null);
   const [selectedSeed, setSelectedSeed] = useState(null);
   const [now, setNow] = useState(Date.now());
+  const [outlines, setOutlines] = useState(null);
+
+  useEffect(() => {
+    loadOutlines().then(setOutlines).catch(() => {});
+  }, []);
+
   const [dark, setDark] = useState(() => {
     try { return localStorage.getItem("idm-theme") === "dark"; } catch { return false; }
   });
@@ -219,6 +226,7 @@ export default function App() {
           currentId={record?.id ?? null}
           onOpen={onOpenHistory}
           onDelete={onDeleteHistory}
+          outlines={outlines}
         />
       </main>
     </div>

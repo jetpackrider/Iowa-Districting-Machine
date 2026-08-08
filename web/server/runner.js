@@ -562,6 +562,19 @@ function readRunFromDisk(id) {
 
 export function summarize(rec) {
   const best = rec.seeds?.find((s) => s.seed === rec.bestSeed) ?? null;
+  // Include the raw assignment so the frontend can render an inline SVG
+  // thumbnail without depending on a separate file fetch.
+  let assignment = null;
+  if (best?.files?.csv) {
+    const csvPath = path.join(OUT_ROOT, rec.id, path.basename(best.files.csv));
+    try {
+      assignment = [];
+      for (const line of fs.readFileSync(csvPath, "utf8").trim().split("\n").slice(1)) {
+        const parts = line.split(",");
+        assignment.push(parts[1] ? Number(parts[1]) : 0);
+      }
+    } catch { /* fine */ }
+  }
   return {
     id: rec.id,
     createdAt: rec.createdAt,
@@ -570,7 +583,7 @@ export function summarize(rec) {
     bestSeed: rec.bestSeed,
     legalCount: rec.seeds?.filter((s) => s.status === "legal").length ?? 0,
     seedCount: rec.seeds?.length ?? 0,
-    thumb: best?.files?.svg ?? rec.seeds?.find((s) => s.files?.svg)?.files?.svg ?? null,
+    assignment,
     best: best?.derived ?? null,
   };
 }

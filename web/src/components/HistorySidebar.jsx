@@ -1,6 +1,6 @@
 import { ago, dec, int } from "../format.js";
+import MiniMap from "./MiniMap.jsx";
 
-// Scan history for the best legal result per k value.
 function bestPerK(runs) {
   const best = new Map();
   for (const r of runs) {
@@ -13,7 +13,7 @@ function bestPerK(runs) {
   return [...best.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-export default function HistorySidebar({ runs, currentId, onOpen, onDelete }) {
+export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outlines }) {
   const registry = bestPerK(runs);
 
   return (
@@ -50,12 +50,10 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete }) {
             <li key={r.id} className={r.id === currentId ? "is-current" : ""}>
               <button type="button" className="history-item" onClick={() => onOpen(r.id)}>
                 <div className="history-thumb">
-                  {r.thumb ? (
-                    <img src={r.thumb} alt="" loading="lazy" />
+                  {r.assignment && outlines ? (
+                    <MiniMap outlines={outlines} assignment={r.assignment} />
                   ) : r.best?.ppMin != null ? (
-                    <span className="thumb-pp" title="worst-district Polsby-Popper">
-                      {dec(r.best.ppMin, 2)}
-                    </span>
+                    <span className="thumb-pp">{dec(r.best.ppMin, 2)}</span>
                   ) : (
                     <span>—</span>
                   )}
