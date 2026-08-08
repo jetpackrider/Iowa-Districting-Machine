@@ -16,7 +16,13 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete }) {
             <li key={r.id} className={r.id === currentId ? "is-current" : ""}>
               <button type="button" className="history-item" onClick={() => onOpen(r.id)}>
                 <div className="history-thumb">
-                  {r.thumb ? <img src={r.thumb} alt="" loading="lazy" /> : <span>—</span>}
+                  {r.best?.ppMin != null ? (
+                    <span className="thumb-pp" title="worst-district Polsby-Popper">
+                      {dec(r.best.ppMin, 2)}
+                    </span>
+                  ) : (
+                    <span>—</span>
+                  )}
                 </div>
                 <div className="history-body">
                   <div className="history-line1">

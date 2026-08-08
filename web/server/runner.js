@@ -396,6 +396,9 @@ export class RunManager {
     }
     if (params.queen) args.push("--queen");
     if (params.diminishingReturns) args.push("--diminishing-returns");
+    // Only the first seed gets the bank hint; the rest explore independently
+    // so best-of-N actually produces diverse maps.
+    if (slot.seed !== params.seed) args.push("--no-bank");
 
     slot.status = "running";
     slot.startedAt = new Date().toISOString();

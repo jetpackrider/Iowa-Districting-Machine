@@ -1260,6 +1260,10 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=0,
                     help="CP-SAT threads (default: one per core; use 1 for "
                          "reproducible runs)")
+    ap.add_argument("--no-bank", action="store_true",
+                    help="do not load the seed bank for this run. Used for "
+                         "seeds after the first in best-of-N so they explore "
+                         "independently")
     ap.add_argument("--queen", action="store_true",
                     help="allow corner-only contiguity (queen adjacency). "
                          "Iowa Code 42.4(2) says corners do not count, so the "
@@ -1316,11 +1320,13 @@ def main(argv=None):
     ratchet_info = None
 
     # Seed bank: load a known-good assignment for this k if one exists.
+    # Skip when --no-bank is set (used for seeds after the first in best-of-N).
     hint_asg = None
+    bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
     bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
     bank_file = os.path.join(bank_dir, f"k{k}.csv")
     hint_file = args.hint or bank_file
-    if hint_file and os.path.exists(hint_file):
+    if hint_file and os.path.exists(hint_file) and not args.no_bank:
         try:
             hint_asg = []
             with open(hint_file) as fh:
