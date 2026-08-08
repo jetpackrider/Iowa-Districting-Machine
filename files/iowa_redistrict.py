@@ -67,6 +67,101 @@ def compactness_floor(k):
     return 0.08  # k=6 is the max with whole counties
 
 
+# --------------------------------------------------------------------------- #
+# Block memory: tracks which counties tend to land in the same district across
+# runs, so seed_plan can start from pre-merged clusters instead of 99
+# individuals. Pure speed — the solver already finds good maps on its own.
+
+def _bank_path(k, suffix):
+    return os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "bank",
+        f"k{k}_{suffix}.json")
+
+
+def update_cooccurrence(k, asg, ia):
+    """After a legal run, record which county pairs shared a district."""
+    import collections
+    path = _bank_path(k, "cooccur")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {}
+    if os.path.exists(path):
+        try:
+            data = json.load(open(path))
+        except Exception:
+            pass
+    runs = data.get("runs", 0) + 1
+    same = data.get("same", {})
+    # Group counties by district in this run
+    by_d = collections.defaultdict(list)
+    for c, d in enumerate(asg):
+        by_d[d].append(c)
+    for members in by_d.values():
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                key = f"{members[i]},{members[j]}"
+                same[key] = same.get(key, 0) + 1
+    data = {"runs": runs, "same": same}
+    json.dump(data, open(path, "w"))
+    return runs
+
+
+def derive_blocks(k, ia, threshold=0.8, min_runs=5, max_block=25):
+    """Build county blocks from co-occurrence: two ADJACENT counties are in
+    the same block if they shared a district in at least `threshold` of
+    recorded runs. Adjacency is required because a block must be physically
+    contiguous. The threshold is high (80%) so only very stable pairings
+    survive, and transitive chaining is limited by geography.
+
+    Returns a list of lists of county indices, or None if no data.
+    """
+    path = _bank_path(k, "cooccur")
+    if not os.path.exists(path):
+        return None
+    try:
+        data = json.load(open(path))
+    except Exception:
+        return None
+    runs = data.get("runs", 0)
+    if runs < min_runs:
+        return None
+    same = data.get("same", {})
+    adj_set = {frozenset((i, j)) for i in range(ia.n) for j in ia.adj[i]}
+
+    parent = list(range(ia.n))
+    size = [1] * ia.n
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return
+        if size[ra] + size[rb] > max_block:
+            return  # block would be too big — skip this merge
+        parent[ra] = rb
+        size[rb] += size[ra]
+
+    for key, count in same.items():
+        if count / runs < threshold:
+            continue
+        i, j = map(int, key.split(","))
+        if frozenset((i, j)) not in adj_set:
+            continue  # not adjacent — can't form a contiguous block
+        union(i, j)
+
+    import collections
+    groups = collections.defaultdict(list)
+    for c in range(ia.n):
+        groups[find(c)].append(c)
+    blocks = list(groups.values())
+    # Only useful if it actually reduces the entity count
+    if len(blocks) >= ia.n - 2:
+        return None
+    return blocks
+
+
 def default_workers(share=1):
     """CP-SAT threads for one process, given how many run concurrently.
 
@@ -281,13 +376,31 @@ class Plan:
 
 
 # --------------------------------------------------------------------------- #
-def seed_plan(ia: Iowa, k, rng, shape=None, cap=None):
-    """Chen & Rodden: merge each random district into its nearest neighbour."""
-    label = list(range(ia.n))
-    mem = {i: {i} for i in range(ia.n)}
-    cx = {i: ia.x[i] for i in range(ia.n)}
-    cy = {i: ia.y[i] for i in range(ia.n)}
-    wt = {i: ia.area[i] for i in range(ia.n)}
+def seed_plan(ia: Iowa, k, rng, shape=None, cap=None, blocks=None):
+    """Chen & Rodden: merge each random district into its nearest neighbour.
+
+    With blocks (a list of county-index lists), start from those pre-merged
+    groups instead of 99 individual counties. This is purely a speed boost:
+    fewer entities to merge means faster seeding, and the blocks come from
+    co-occurrence memory so they are structurally sound.
+    """
+    if blocks:
+        label = [0] * ia.n
+        mem, cx, cy, wt = {}, {}, {}, {}
+        for bi, group in enumerate(blocks):
+            mem[bi] = set(group)
+            for c in group:
+                label[c] = bi
+            areas = [ia.area[c] for c in group]
+            cx[bi] = sum(ia.x[c] * ia.area[c] for c in group) / sum(areas)
+            cy[bi] = sum(ia.y[c] * ia.area[c] for c in group) / sum(areas)
+            wt[bi] = sum(areas)
+    else:
+        label = list(range(ia.n))
+        mem = {i: {i} for i in range(ia.n)}
+        cx = {i: ia.x[i] for i in range(ia.n)}
+        cy = {i: ia.y[i] for i in range(ia.n)}
+        wt = {i: ia.area[i] for i in range(ia.n)}
     while len(mem) > k:
         d = rng.choice(list(mem))
         nbrs = {label[v] for u in mem[d] for v in ia.adj[u]} - {d}
@@ -995,7 +1108,7 @@ def draw(ia: Iowa, plan: Plan, datadir, st, path, county_labels=True):
 # --------------------------------------------------------------------------- #
 def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
              workers=1, shape=None, cap=None, patience=5, diminishing=False,
-             hint_asg=None):
+             hint_asg=None, blocks=None):
     """Search for a legal plan. Stops when one is found, when `patience`
     consecutive attempts fail to improve the best, or when `time_limit`
     seconds elapse — whichever comes first.
@@ -1029,7 +1142,7 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
     while time.time() < deadline:
         tries += 1
         rng = random.Random(seed + 9973 * tries)
-        p = seed_plan(ia, k, rng, shape, cap)
+        p = seed_plan(ia, k, rng, shape, cap, blocks=blocks)
         left = deadline - time.time()
         p = anneal(p, target, mode, ideal, rng, 60_000,
                    time.time() + min(0.35 * left, 25.0))
@@ -1077,7 +1190,7 @@ def generate(ia, k, target, mode, time_limit, seed, radius, verbose=True,
 
 def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
             workers=1, prove_each=False, verbose=True, patience=5,
-            diminishing=False, hint_asg=None):
+            diminishing=False, hint_asg=None, blocks=None):
     """Establish feasibility, then tighten a compactness cap until it stops giving.
 
     Phase 1 asks only whether a legal map exists at all, cheaply. If the
@@ -1112,7 +1225,8 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
         print(f"\nphase 1  feasibility probe (patience {patience}, max {probe_budget:.0f}s)")
     plan, _ = generate(ia, k, target, mode, probe_budget, seed, radius,
                        verbose=verbose, workers=workers, patience=patience,
-                       diminishing=diminishing, hint_asg=hint_asg)
+                       diminishing=diminishing, hint_asg=hint_asg,
+                       blocks=blocks)
     legal = plan is not None and plan.violation(mode, ideal) <= target
 
     if legal:
@@ -1353,13 +1467,21 @@ def main(argv=None):
         except Exception:
             hint_asg = None
 
+    # Derive blocks from co-occurrence memory for a faster seed.
+    blocks = None
+    if not args.no_bank:
+        blocks = derive_blocks(k, ia)
+        if blocks:
+            print(f"block memory: {len(blocks)} blocks from co-occurrence data "
+                  f"(reducing seed from {ia.n} entities)")
+
     if args.ratchet:
         plan, ratchet_info = ratchet(
             ia, k, args.max_deviation, args.deviation_mode, args.shape_power,
             args.time_limit, args.seed, args.band_radius, args.workers,
             prove_each=args.prove_each_rung,
             patience=args.patience, diminishing=args.diminishing_returns,
-            hint_asg=hint_asg)
+            hint_asg=hint_asg, blocks=blocks)
         tries = len(ratchet_info["rungs"])
         if plan is None:
             print(f"\n{ratchet_info['feasibility']['message']}")
@@ -1369,7 +1491,7 @@ def main(argv=None):
                                args.time_limit, args.seed, args.band_radius,
                                workers=args.workers, patience=args.patience,
                                diminishing=args.diminishing_returns,
-                               hint_asg=hint_asg)
+                               hint_asg=hint_asg, blocks=blocks)
     viol = plan.violation(args.deviation_mode, ideal)
     legal = viol <= args.max_deviation
 
@@ -1438,11 +1560,13 @@ def main(argv=None):
     json.dump(st, open(os.path.join(args.outdir, f"plan_{tag}.json"), "w"), indent=2)
     print(f"\nwrote {args.outdir}/plan_{tag}.csv")
 
-    # Seed bank: if this plan is legal and beats the banked best for this k
-    # (or no bank entry exists), save it as the warm-start hint for next time.
+    # Seed bank: if this plan is legal, save it as the warm-start hint for
+    # next time and update the co-occurrence memory for block derivation.
     if legal:
         bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
         os.makedirs(bank_dir, exist_ok=True)
+        # Update co-occurrence memory for block derivation
+        n_runs = update_cooccurrence(k, plan.asg, ia)
         bank_metrics = os.path.join(bank_dir, f"k{k}.json")
         bank_csv = os.path.join(bank_dir, f"k{k}.csv")
         prev = None
