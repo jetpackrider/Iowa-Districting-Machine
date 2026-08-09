@@ -438,9 +438,39 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .district-labels.is-dense circle { fill: var(--card); stroke: var(--line); stroke-width: 0.8; opacity: 0.9; }
 .district-labels.is-dense .dl-num { font-size: 9px; font-weight: 700; }
 
-/* County seams under a precinct map, so it still reads as Iowa. */
-.county-edges { color: var(--ink-3); }
-.county-outline { opacity: 0.5; }
+/* County lines under a precinct map, so it still reads as Iowa. Yellow
+   because it has to sit on top of every district colour in the palette and
+   be read as a different kind of line — the palette is blues, greens, reds
+   and pinks, and leaves this corner of the wheel free. Drawn as a dark
+   casing under a bright core so it holds up over pale fills too. */
+.county-outline { stroke: #d8a200; }
+.dark .county-outline { stroke: #ffc83d; }
+.county-edges { paint-order: stroke; }
+.county-edges path { stroke-opacity: 0.95; }
+
+.mapview svg { touch-action: none; }
+.mapview svg.is-zoomed { cursor: grab; }
+.mapview svg.is-zoomed:active { cursor: grabbing; }
+
+.map-zoom {
+  position: absolute; top: 10px; right: 10px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.map-zoom button {
+  width: 26px; height: 26px; padding: 0;
+  font: 600 14px/1 var(--mono);
+  color: var(--ink-2); background: var(--card);
+  border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+}
+.map-zoom button:last-child:not(:nth-child(-n+2)) { width: auto; padding: 0 7px; font-size: 11px; }
+.map-zoom button:hover { border-color: var(--accent); color: var(--accent); }
+
+.map-zoomlevel {
+  position: absolute; top: 10px; left: 10px;
+  padding: 3px 7px; font: 600 11px var(--mono);
+  color: var(--ink-3); background: var(--card);
+  border: 1px solid var(--line); border-radius: 6px;
+}
 
 .map-hover {
   position: absolute;

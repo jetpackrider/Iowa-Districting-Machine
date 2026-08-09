@@ -13,7 +13,11 @@ const MODES = [
     blurb: "50 districts, drawn from precincts",
   },
   {
-    id: "house", label: "State House", k: 100,
+    // Blocks, not precincts. A House district holds 31,904 people and a
+    // senate district must halve into two of them; at precinct resolution
+    // that repeatedly has no contiguous half near the window, and nesting
+    // fails outright however many senate maps are tried.
+    id: "house", label: "State House", k: 100, precision: "blocks",
     blurb: "100 districts, two per Senate district",
   },
 ];
@@ -59,6 +63,10 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       k: m.k,
       maxDeviation: Math.floor(0.01 * (IOWA_TOTAL / m.k)),
       deviationMode: "range",
+      ...(m.precision ? { precision: m.precision } : {}),
+      // Cities are only visible at block precision, so a mode that drops back
+      // to precincts drops the option that depends on them.
+      ...(m.precision === "blocks" ? {} : { keepCitiesWhole: false }),
     }));
   const activeMode = MODES.find((m) => m.k === k)?.id ?? null;
 

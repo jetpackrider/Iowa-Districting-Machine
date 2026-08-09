@@ -1590,6 +1590,7 @@ CITY_LOCK_SHARE = 0.35       # largest city, as a share of a district, worth loc
 # §42.4(3) counts subdivisions divided and is indifferent to how far in.
 COUNTY_SPLIT_COST = 400
 CITY_SPLIT_COST = 250
+NEST_SENATE_TRIES = 6        # redraws of the senate map when one will not halve
 BISECT_DRIFT = 0.5           # share of its band an interior region may use
 
 
@@ -1668,6 +1669,64 @@ def city_groups(ia: Iowa, hi, cap=None, verbose=True):
               f"{len(oversized)} bigger than a district, "
               f"{absorbed} enclave units absorbed")
     return groups, sorted(set(oversized))
+
+
+def rollup_to_precincts(pia: Iowa, tally):
+    """Precinct-resolution picture of a block plan, kept contiguous.
+
+    A block plan cannot be drawn — 175,199 outlines — so the map shows each
+    precinct in the district holding most of its people. Taken literally that
+    picture is not contiguous: a precinct split three ways collapses to one
+    colour, and doing that along a seam strands pieces. Measured on a k=100
+    plan whose blocks are perfectly contiguous, the majority picture had 17
+    districts in more than one piece. The plan was legal and the map said
+    otherwise, which is the worse of the two failures.
+
+    So strays are folded into a neighbour: each district keeps its largest
+    piece, and every other piece joins whichever adjacent district holds the
+    most people inside it — a district that is genuinely there, not an
+    arbitrary one. This shifts the drawn boundary within precincts that are
+    split anyway, and never inside a precinct that is not. The block CSV
+    remains the plan of record; only the picture is adjusted.
+    """
+    idx = {n: i for i, n in enumerate(pia.names)}
+    asg = [0] * pia.n
+    for name, v in tally.items():
+        i = idx.get(name)
+        if i is not None and v:
+            asg[i] = max(v, key=v.get)
+
+    for _ in range(8):
+        mem = {}
+        for i, d in enumerate(asg):
+            mem.setdefault(d, set()).add(i)
+        changed = False
+        for d, members in mem.items():
+            comps = pia.components(members)
+            if len(comps) <= 1:
+                continue
+            comps.sort(key=lambda comp: -sum(pia.pop[c] for c in comp))
+            for stray in comps[1:]:
+                stray_set = set(stray)
+                score = {}
+                for c in stray:
+                    for v in pia.adj[c]:
+                        if v in stray_set:
+                            continue
+                        # Prefer a district that actually holds people inside
+                        # this stray; fall back to sheer contact length.
+                        held = sum(tally.get(pia.names[u], {}).get(asg[v], 0)
+                                   for u in stray)
+                        score[asg[v]] = max(score.get(asg[v], 0), held or 1)
+                if not score:
+                    continue
+                best = max(score, key=score.get)
+                for c in stray:
+                    asg[c] = best
+                changed = True
+        if not changed:
+            break
+    return asg
 
 
 def minimum_city_pieces(ia: Iowa, hi):
@@ -2087,47 +2146,62 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
     if verbose:
         print(f"  senate pass: {k_sen} districts, population "
               f"{2 * lo:,}-{2 * hi:,} each (twice the house window)")
-    sen_asg, sen_info = solve_by_bisection(
-        ia, k_sen, target * 2, mode, seed, seconds * 0.6, workers, radius,
-        verbose=False)
-    if sen_asg is None:
-        return None, {"failure": f"no senate map: {sen_info['failure']}",
-                      "stage": "senate"}
 
-    rng = random.Random(seed)
-    deadline = time.time() + seconds * 0.4
-    asg = [0] * ia.n
-    senate_of = [0] * ia.n
-    label = 0
-    for d in range(k_sen):
-        members = [c for c in range(ia.n) if sen_asg[c] == d]
-        sub = ia.subgraph(members)
-        pop = sub.total
-        # Both halves must sit in the house window, and they must sum to what
-        # this senate district holds.
-        win_a = (max(lo, pop - hi), min(hi, pop - lo))
-        win_b = (pop - win_a[1], pop - win_a[0])
-        if win_a[0] > win_a[1]:
-            return None, {
-                "failure": (f"senate district {d + 1} holds {pop:,} people, "
-                            f"which cannot be halved into two house districts "
-                            f"of {lo:,}-{hi:,}"),
-                "stage": "house"}
-        cands = split_in_two(sub, int(round(pop / 2)), win_a, win_b, rng,
-                             radius, deadline, workers)
-        if not cands:
-            return None, {
-                "failure": (f"could not halve senate district {d + 1} "
-                            f"({pop:,} people, {sub.n} units)"),
-                "stage": "house"}
-        part, _ = cands[0]
-        for c in range(sub.n):
-            asg[sub.parent_index[c]] = label + (0 if c in part else 1)
-            senate_of[sub.parent_index[c]] = d
-        label += 2
+    def halve_all(sen_asg, deadline, rng):
+        """Cut every senate district in two. Returns (asg, senate_of) or the
+        reason the first one that would not cut refused."""
+        asg, senate_of, label = [0] * ia.n, [0] * ia.n, 0
+        for d in range(k_sen):
+            members = [c for c in range(ia.n) if sen_asg[c] == d]
+            sub = ia.subgraph(members)
+            pop = sub.total
+            win_a = (max(lo, pop - hi), min(hi, pop - lo))
+            win_b = (pop - win_a[1], pop - win_a[0])
+            if win_a[0] > win_a[1]:
+                return None, (f"senate district {d + 1} holds {pop:,} people, "
+                              f"which cannot be halved into two house "
+                              f"districts of {lo:,}-{hi:,}")
+            cands = split_in_two(sub, int(round(pop / 2)), win_a, win_b, rng,
+                                 radius, deadline, workers)
+            if not cands:
+                return None, (f"could not halve senate district {d + 1} "
+                              f"({pop:,} people, {sub.n} units)")
+            part, _ = cands[0]
+            for c in range(sub.n):
+                asg[sub.parent_index[c]] = label + (0 if c in part else 1)
+                senate_of[sub.parent_index[c]] = d
+            label += 2
+        return (asg, senate_of), None
 
-    return asg, {"senate": sen_asg, "senate_of": senate_of, "k_senate": k_sen,
-                 "levels": sen_info.get("levels", []), "failure": None}
+    # Whether a senate district can be halved is decided by the senate map,
+    # not by the halving: 21 lumpy precincts holding two districts' worth of
+    # people may have no contiguous half near the window at all. That is a
+    # property of where the senate lines fell, so a refusal sends the senate
+    # pass back for a different map rather than ending the run.
+    deadline = time.time() + seconds
+    why = None
+    for attempt in range(NEST_SENATE_TRIES):
+        left = deadline - time.time()
+        if left <= 5:
+            break
+        sen_asg, sen_info = solve_by_bisection(
+            ia, k_sen, target * 2, mode, seed + attempt * 7919,
+            left * 0.5, workers, radius, verbose=False)
+        if sen_asg is None:
+            why = f"no senate map: {sen_info['failure']}"
+            continue
+        got, why = halve_all(sen_asg, deadline, random.Random(seed + attempt))
+        if got is not None:
+            asg, senate_of = got
+            return asg, {"senate": sen_asg, "senate_of": senate_of,
+                         "k_senate": k_sen, "senate_attempts": attempt + 1,
+                         "levels": sen_info.get("levels", []), "failure": None}
+        if verbose:
+            print(f"  senate map {attempt + 1} could not be halved "
+                  f"({why}); redrawing it")
+
+    return None, {"failure": why or "no senate map within the budget",
+                  "stage": "house"}
 
 
 def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
@@ -2546,6 +2620,10 @@ def main(argv=None):
                       "halves have to land in a window narrower than one of "
                       "them. Try --unit blocks, raise --max-deviation, or "
                       "lower k.")
+                if args.nested:
+                    print("Nesting makes that stricter still: every senate "
+                          "district has to halve as well. k=100 nested needs "
+                          "--unit blocks.")
             else:
                 print("Raise --max-deviation, or lower k.")
             return 2
@@ -2672,15 +2750,14 @@ def main(argv=None):
         st["precincts_total"] = len(tally)
         # Written in the precinct file's own order so the row positions line
         # up with the outline file the map is drawn from.
-        order = [r["precinct"] for r in
-                 csv.DictReader(open(os.path.join(args.datadir, "iowa_precincts.csv")))]
+        pia = Iowa(args.datadir, unit="precincts")
+        roll = rollup_to_precincts(pia, tally)
         roll_path = os.path.join(args.outdir, f"plan_{tag}_precincts.csv")
         with open(roll_path, "w") as fh:
             fh.write("precinct,district,population\n")
-            for name in order:
+            for i, name in enumerate(pia.names):
                 v = tally.get(name, {})
-                d = max(v, key=v.get) if v else 0
-                fh.write(f"{name},{d},{sum(v.values())}\n")
+                fh.write(f"{name},{roll[i]},{sum(v.values())}\n")
         print(f"wrote {roll_path} "
               f"({split} of {len(tally)} precincts split across districts)")
 

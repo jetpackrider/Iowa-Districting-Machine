@@ -26,7 +26,10 @@ function bboxCenter(rings) {
 
 export default function MapView({ outlines, assignment, pops, countyLabels = true }) {
   const [hover, setHover] = useState(null);
+  const [view, setView] = useState(null);   // null = whole state
   const wrapRef = useRef(null);
+  const svgRef = useRef(null);
+  const drag = useRef(null);
 
   const precinct = outlines?.unit === "precincts";
 
@@ -51,22 +54,65 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
     });
 
     // At precinct scale the readable frame is the county, not the unit. Group
-    // the paths by county so the county seams can be stroked over the fills
-    // and the labels placed once per county instead of 2,536 times.
+    // by county for the labels — once per county, not once per 2,536 units.
     const byCounty = new Map();
     for (const sh of shapes) {
-      const g = byCounty.get(sh.county) || { name: sh.county, d: "", xs: 0, ys: 0, n: 0 };
-      g.d += sh.d;
+      const g = byCounty.get(sh.county) || { name: sh.county, xs: 0, ys: 0, n: 0 };
       g.xs += sh.cx;
       g.ys += sh.cy;
       g.n += 1;
       byCounty.set(sh.county, g);
     }
     const counties = [...byCounty.values()].map((g) => ({
-      name: g.name, d: g.d, cx: g.xs / g.n, cy: g.ys / g.n,
+      name: g.name, cx: g.xs / g.n, cy: g.ys / g.n,
     }));
-    return { shapes, counties, height: h };
+
+    // Which shapes own each segment. Concatenating a group's outlines and
+    // stroking that draws every interior edge as well as the border — at
+    // precinct scale it covers the map in a lattice and buries the boundary
+    // it was meant to show. A segment is on a border only when the shapes
+    // either side of it disagree, so the segments are indexed here and the
+    // borders picked out of them. Coordinates come rounded to a tenth of a
+    // metre from the same topology, so shared edges match exactly.
+    const seg = new Map();
+    outlines.shapes.forEach((c, i) => {
+      for (const ring of c.rings) {
+        for (let j = 0; j + 1 < ring.length; j++) {
+          const [x1, y1] = ring[j];
+          const [x2, y2] = ring[j + 1];
+          const a = `${x1},${y1}`;
+          const b = `${x2},${y2}`;
+          const key = a < b ? `${a} ${b}` : `${b} ${a}`;
+          const hit = seg.get(key);
+          if (hit) hit.push(i);
+          else seg.set(key, [i]);
+        }
+      }
+    });
+    const border = (differs) => {
+      let d = "";
+      for (const [key, owners] of seg) {
+        // One owner means the state's own edge; two that disagree is a border.
+        if (owners.length === 2 && !differs(owners[0], owners[1])) continue;
+        if (owners.length > 2) continue;
+        const [a, b] = key.split(" ");
+        const [x1, y1] = a.split(",").map(Number);
+        const [x2, y2] = b.split(",").map(Number);
+        d += `M${px(x1).toFixed(1)},${py(y1).toFixed(1)}L${px(x2).toFixed(1)},${py(y2).toFixed(1)}`;
+      }
+      return d;
+    };
+    const src = outlines.shapes;
+    const countyBorder = border((i, j) => src[i].county !== src[j].county);
+    return { shapes, counties, height: h, seg, border, countyBorder };
   }, [outlines]);
+
+  // District borders change with the plan, so they are picked out separately.
+  const districtBorder = useMemo(() => {
+    if (!geom || !assignment) return "";
+    const src = outlines.shapes;
+    return geom.border((i, j) => assignment[src[i].name] !== assignment[src[j].name]);
+  }, [geom, assignment, outlines]);
 
   // District labels sit at the centroid of the district's member centroids.
   const labels = useMemo(() => {
@@ -91,6 +137,74 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
     return () => el.removeEventListener("mouseleave", leave);
   }, []);
 
+  // Zoom is done by narrowing the viewBox rather than by scaling a transform,
+  // so strokes keep their on-screen width and a precinct seam stays hairline
+  // however far in you go.
+  const full = geom ? { x: 0, y: 0, w: W, h: geom.height } : null;
+  const box = view || full;
+
+  const clamp = (b) => {
+    if (!full) return b;
+    const w = Math.min(b.w, full.w);
+    const h = Math.min(b.h, full.h);
+    return {
+      w, h,
+      x: Math.max(0, Math.min(b.x, full.w - w)),
+      y: Math.max(0, Math.min(b.y, full.h - h)),
+    };
+  };
+
+  // Point under the cursor, in viewBox units.
+  const at = (e) => {
+    const r = svgRef.current.getBoundingClientRect();
+    return {
+      x: box.x + ((e.clientX - r.left) / r.width) * box.w,
+      y: box.y + ((e.clientY - r.top) / r.height) * box.h,
+    };
+  };
+
+  const onWheel = (e) => {
+    if (!full) return;
+    e.preventDefault();
+    const r = svgRef.current.getBoundingClientRect();
+    const fx = (e.clientX - r.left) / r.width;
+    const fy = (e.clientY - r.top) / r.height;
+    const f = Math.exp(e.deltaY * 0.0015);
+    // Compose from the previous view rather than the render's copy of it.
+    // Wheel events arrive faster than React re-renders, and reading the
+    // rendered value would make every event in a burst start from the same
+    // place — nine notches would zoom as far as one.
+    setView((prev) => {
+      const b = prev || full;
+      const w = Math.max(full.w / 40, Math.min(full.w, b.w * f));
+      const h = w * (full.h / full.w);
+      if (w >= full.w) return null;
+      // Keep the point under the cursor fixed, so zoom follows the mouse.
+      const px = b.x + fx * b.w;
+      const py = b.y + fy * b.h;
+      return clamp({ x: px - fx * w, y: py - fy * h, w, h });
+    });
+  };
+
+  const onDown = (e) => {
+    if (!view) return;                       // nothing to pan until zoomed
+    drag.current = { start: at(e), box };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onMove = (e) => {
+    if (!drag.current) return;
+    const r = svgRef.current.getBoundingClientRect();
+    const dx = ((e.clientX - r.left) / r.width) * box.w;
+    const dy = ((e.clientY - r.top) / r.height) * box.h;
+    const b = drag.current.box;
+    setView(clamp({
+      x: b.x + (drag.current.start.x - b.x) - dx,
+      y: b.y + (drag.current.start.y - b.y) - dy,
+      w: b.w, h: b.h,
+    }));
+  };
+  const onUp = () => { drag.current = null; };
+
   if (!geom) {
     return (
       <div className="map-placeholder is-working">
@@ -109,9 +223,25 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
   };
   const hoverShape = hover ? geom.shapes.find((s) => s.name === hover) : null;
 
+  // Strokes are given in viewBox units, so they would thicken as the view
+  // narrows. Dividing by the zoom keeps every line the same width on screen.
+  const z = full.w / box.w;
+  const px = (n) => n / z;
+
   return (
     <div className="mapview" ref={wrapRef}>
-      <svg viewBox={`0 0 ${W} ${geom.height}`} role="img" aria-label="Iowa districts">
+      <svg
+        ref={svgRef}
+        viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`}
+        role="img"
+        aria-label="Iowa districts"
+        className={view ? "is-zoomed" : undefined}
+        onWheel={onWheel}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onUp}
+      >
         <g onMouseOver={onOver}>
           {geom.shapes.map((c) => {
             const d = districtOf(c.name);
@@ -122,41 +252,30 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
                 d={c.d}
                 fill={d ? districtColor(d) : "#e8e6e0"}
                 stroke="#ffffff"
-                strokeWidth={precinct ? 0.25 : 0.9}
+                strokeWidth={px(precinct ? 0.25 : 0.9)}
                 className={hover === c.name ? "county is-hover" : "county"}
               />
             );
           })}
         </g>
-        {/* County seams, so a precinct map still reads as Iowa. Drawn under the
-            district edges: where the two coincide the district wins. */}
+        {/* County lines in yellow. On a precinct map the counties are the only
+            landmark a reader has — the unit boundaries are too fine to place
+            anything by — and §42.4(3) makes them the thing you want to see the
+            districts against. Drawn under the district edges, so where a
+            district follows a county line the district wins. */}
         {precinct ? (
-          <g className="county-edges" pointerEvents="none">
-            {geom.counties.map((c) => (
-              <path key={c.name} d={c.d} fill="none" stroke="currentColor"
-                    className="county-outline" strokeWidth="0.9" strokeLinejoin="round" />
-            ))}
-          </g>
+          <path className="county-outline" d={geom.countyBorder} fill="none"
+                strokeWidth={px(1.6)} strokeLinejoin="round"
+                pointerEvents="none" />
         ) : null}
-        {/* District outlines: draw each district's members again with a heavy
-            stroke and let the shared interior edges be covered by the fills. */}
-        <g className="district-edges" pointerEvents="none">
-          {districts.map((d) => (
-            <path
-              key={d}
-              d={geom.shapes.filter((c) => districtOf(c.name) === d).map((c) => c.d).join("")}
-              fill="none"
-              stroke="currentColor"
-              className="district-outline"
-              strokeWidth={precinct ? 1.6 : 2.4}
-              strokeLinejoin="round"
-            />
-          ))}
-        </g>
+        <path className="district-outline" d={districtBorder} fill="none"
+              stroke="currentColor" strokeWidth={px(precinct ? 2 : 2.4)}
+              strokeLinejoin="round" pointerEvents="none" />
         {countyLabels ? (
           <g className="county-labels" pointerEvents="none">
             {geom.counties.map((c) => (
-              <text key={c.name} x={c.cx} y={c.cy} textAnchor="middle" dominantBaseline="middle">
+              <text key={c.name} x={c.cx} y={c.cy} textAnchor="middle"
+                    dominantBaseline="middle" fontSize={px(6.2)}>
                 {c.name}
               </text>
             ))}
@@ -167,12 +286,12 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
         <g className={`district-labels${districts.length > 20 ? " is-dense" : ""}`} pointerEvents="none">
           {labels.map((l) =>
             districts.length > 20 ? (
-              <g key={l.d} transform={`translate(${l.x},${l.y})`}>
+              <g key={l.d} transform={`translate(${l.x},${l.y}) scale(${1 / z})`}>
                 <circle r="9" />
                 <text y="3" textAnchor="middle" className="dl-num">{l.d}</text>
               </g>
             ) : (
-              <g key={l.d} transform={`translate(${l.x},${l.y})`}>
+              <g key={l.d} transform={`translate(${l.x},${l.y}) scale(${1 / z})`}>
                 <rect x="-38" y="-19" width="76" height="38" rx="6" />
                 <text y="-4" textAnchor="middle" className="dl-num">{l.d}</text>
                 <text y="11" textAnchor="middle" className="dl-pop">{int(l.pop)}</text>
@@ -181,6 +300,26 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
           )}
         </g>
       </svg>
+      <div className="map-zoom">
+        <button type="button" onClick={() => {
+          const w = Math.max(full.w / 40, box.w / 1.6);
+          setView(clamp({ x: box.x + (box.w - w) / 2,
+                          y: box.y + (box.h - w * (full.h / full.w)) / 2,
+                          w, h: w * (full.h / full.w) }));
+        }} title="Zoom in">+</button>
+        <button type="button" onClick={() => {
+          const w = Math.min(full.w, box.w * 1.6);
+          if (w >= full.w) return setView(null);
+          setView(clamp({ x: box.x - (w - box.w) / 2,
+                          y: box.y - (w * (full.h / full.w) - box.h) / 2,
+                          w, h: w * (full.h / full.w) }));
+        }} title="Zoom out">−</button>
+        {view ? (
+          <button type="button" onClick={() => setView(null)} title="Whole state">
+            Reset
+          </button>
+        ) : null}
+      </div>
       {hover ? (
         <div className="map-hover">
           <strong>{hover}</strong>
@@ -188,6 +327,7 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
           {districtOf(hover) ? <> · District {districtOf(hover)}</> : null}
         </div>
       ) : null}
+      {view ? <div className="map-zoomlevel">{z.toFixed(1)}×</div> : null}
     </div>
   );
 }
