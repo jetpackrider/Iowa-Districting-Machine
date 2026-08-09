@@ -427,7 +427,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .county { cursor: default; }
 .county.is-hover { filter: brightness(0.92); }
 
-.county-labels text { font-size: 6.2px; fill: var(--ink); font-family: inherit; }
+/* No font-size here. The map sets it per render, dividing by the zoom so
+   labels keep their size on screen, and a rule here would beat that
+   attribute and leave county names rendering six times over at 6x. */
+.county-labels text { fill: var(--ink); font-family: inherit; paint-order: stroke; }
 
 .district-labels rect { fill: var(--card); stroke: var(--line); stroke-width: 1; opacity: 0.93; }
 .district-labels .dl-num { font-size: 15px; font-weight: 700; fill: var(--ink); }

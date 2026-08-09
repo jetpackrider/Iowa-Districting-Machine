@@ -91,8 +91,10 @@ def main(argv=None):
                     help="directory holding the unzipped PL 94-171 files "
                          "(iageo2020.pl, ia000012020.pl). Downloaded if omitted")
     ap.add_argument("--outdir", default=os.path.dirname(os.path.abspath(__file__)))
-    ap.add_argument("--geojson-tolerance", type=float, default=100.0,
-                    help="Douglas-Peucker tolerance for precinct outlines, in metres")
+    ap.add_argument("--geojson-snap", type=float, default=20.0,
+                    help="grid, in metres, that outline coordinates are snapped "
+                         "to. Shrinks the file without opening gaps between "
+                         "neighbours, which independent simplification does")
     args = ap.parse_args(argv)
 
     import geopandas as gpd
@@ -269,13 +271,66 @@ def main(argv=None):
     json.dump([[int(a), int(b), float(c)] for a, b, c in edges], open(adj_path, "w"))
     print(f"wrote {adj_path}")
 
-    # Write GeoJSON (simplified outlines for the browser map)
+    # Write GeoJSON for the browser map.
+    #
+    # Do not simplify these polygons independently. Douglas-Peucker runs over a
+    # whole ring, so two precincts sharing a border keep different subsets of
+    # its vertices and the shared edge pulls apart. At a 200 m tolerance that
+    # left gaps of about a third of an SVG unit, invisible statewide and a 4 px
+    # white river through Des Moines once zoomed in.
+    #
+    # Snapping to a grid shrinks the file the same way without that: the two
+    # sides of a border start from identical vertices, so they round to
+    # identical vertices and stay welded. Consecutive duplicates that collapse
+    # out of the snap are dropped.
     print("building precinct GeoJSON...")
     gjs = []
-    if args.geojson_tolerance > 0:
-        simplified = [g.simplify(args.geojson_tolerance, preserve_topology=True) for g in geoms]
-    else:
-        simplified = geoms
+    snap = args.geojson_snap
+
+    def snapped(geom):
+        if snap <= 0:
+            return geom
+        from shapely.geometry import Polygon as P, MultiPolygon as MP
+
+        def ring(coords):
+            out = []
+            for x, y in coords:
+                p = (round(x / snap) * snap, round(y / snap) * snap)
+                if not out or p != out[-1]:
+                    out.append(p)
+            if len(out) > 1 and out[0] == out[-1]:
+                out.pop()
+            if len(out) < 3:
+                return None
+            # Drop exactly-collinear vertices. Snapping welds neighbours but
+            # keeps every point on a straight run, and TIGER township lines
+            # are mostly straight runs. The test is exact integer arithmetic
+            # on grid points, and a vertex on a shared border is collinear
+            # from both sides or neither, so the two sides stay welded.
+            keep = []
+            n = len(out)
+            for i in range(n):
+                ax, ay = out[i - 1]
+                bx, by = out[i]
+                cx, cy = out[(i + 1) % n]
+                if (bx - ax) * (cy - by) != (by - ay) * (cx - bx):
+                    keep.append(out[i])
+            if len(keep) < 3:
+                return None
+            keep.append(keep[0])
+            return keep
+
+        polys = [geom] if geom.geom_type == "Polygon" else list(getattr(geom, "geoms", []))
+        keep = []
+        for p in polys:
+            r = ring(p.exterior.coords)
+            if r:
+                keep.append(P(r))
+        if not keep:
+            return geom
+        return keep[0] if len(keep) == 1 else MP(keep)
+
+    simplified = [snapped(g) for g in geoms]
 
     minx, miny, maxx, maxy = float("inf"), float("inf"), float("-inf"), float("-inf")
     for i, p in enumerate(precincts):
@@ -288,7 +343,12 @@ def main(argv=None):
         else:
             continue
         for poly in polys:
-            coords = [[round(x, 1), round(y, 1)] for x, y in poly.exterior.coords]
+            # Snapped coordinates are whole multiples of the grid, so write
+            # them as integers — a decimal point and a trailing zero on every
+            # number is a fifth of the file for no information.
+            coords = ([[int(round(x)), int(round(y))] for x, y in poly.exterior.coords]
+                      if snap > 0 else
+                      [[round(x, 1), round(y, 1)] for x, y in poly.exterior.coords])
             rings.append(coords)
             for x, y in coords:
                 minx = min(minx, x); miny = min(miny, y)

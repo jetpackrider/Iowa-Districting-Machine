@@ -163,13 +163,11 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
     };
   };
 
-  const onWheel = (e) => {
+  const zoomAt = (clientX, clientY, f) => {
     if (!full) return;
-    e.preventDefault();
     const r = svgRef.current.getBoundingClientRect();
-    const fx = (e.clientX - r.left) / r.width;
-    const fy = (e.clientY - r.top) / r.height;
-    const f = Math.exp(e.deltaY * 0.0015);
+    const fx = (clientX - r.left) / r.width;
+    const fy = (clientY - r.top) / r.height;
     // Compose from the previous view rather than the render's copy of it.
     // Wheel events arrive faster than React re-renders, and reading the
     // rendered value would make every event in a burst start from the same
@@ -185,6 +183,20 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
       return clamp({ x: px - fx * w, y: py - fy * h, w, h });
     });
   };
+
+  // React attaches wheel handlers to the root as passive, so preventDefault
+  // inside onWheel is ignored and the page scrolls behind the map. A native
+  // non-passive listener on the svg is the only way to keep the wheel here.
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onNativeWheel = (e) => {
+      e.preventDefault();
+      zoomAt(e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015));
+    };
+    el.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onNativeWheel);
+  });
 
   const onDown = (e) => {
     if (!view) return;                       // nothing to pan until zoomed
@@ -236,7 +248,7 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
         role="img"
         aria-label="Iowa districts"
         className={view ? "is-zoomed" : undefined}
-        onWheel={onWheel}
+        onDoubleClick={(e) => zoomAt(e.clientX, e.clientY, 1 / 2.5)}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -275,7 +287,7 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
           <g className="county-labels" pointerEvents="none">
             {geom.counties.map((c) => (
               <text key={c.name} x={c.cx} y={c.cy} textAnchor="middle"
-                    dominantBaseline="middle" fontSize={px(6.2)}>
+                    dominantBaseline="middle" style={{ fontSize: px(view ? 9 : 6.2) }}>
                 {c.name}
               </text>
             ))}
