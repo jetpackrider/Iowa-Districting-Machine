@@ -200,7 +200,11 @@ class Iowa:
         self.unit = unit
         self.names, self.pop, self.x, self.y, self.area, self.perim = [], [], [], [], [], []
 
-        if unit == "precincts":
+        if unit == "blocks":
+            csv_file = os.path.join(datadir, "iowa_blocks.csv")
+            adj_file = os.path.join(datadir, "iowa_blocks_adjacency.json")
+            name_col = "geoid"
+        elif unit == "precincts":
             csv_file = os.path.join(datadir, "iowa_precincts.csv")
             adj_file = os.path.join(datadir, "iowa_precincts_adjacency.json")
             name_col = "precinct"
@@ -231,8 +235,8 @@ class Iowa:
         self.blen = {}
         for rec in json.load(open(adj_file)):
             km = float(rec[2]) if len(rec) > 2 else 1.0
-            if unit == "precincts":
-                # Precinct adjacency uses integer indices
+            if unit != "counties":
+                # Precinct and block adjacency use integer indices
                 i, j = int(rec[0]), int(rec[1])
             else:
                 # County adjacency uses name strings
@@ -244,7 +248,14 @@ class Iowa:
         # Iowa Code §42.4(2): corner-only touches are not contiguous. Queen
         # mode overrides that for high-k maps where rook contiguity is too
         # restrictive, or for anyone who wants to explore.
-        if queen:
+        # The corner file lists county pairs by name, so it cannot be applied
+        # to a precinct graph — every lookup would miss. Precinct maps do not
+        # need it anyway: corner-only touches are a county-shape artefact, and
+        # a precinct graph is dense enough that rook contiguity never binds.
+        if queen and unit != "counties":
+            print("note: --queen applies to county maps only; ignoring it for "
+                  f"{unit}")
+        elif queen:
             corner_file = os.path.join(datadir, "iowa_corner_adjacency.json")
             if os.path.exists(corner_file):
                 added = 0
@@ -1043,6 +1054,22 @@ def measure(ia: Iowa, plan: Plan, geo=None):
     st["polsby_popper"] = [plan.pp(d) for d in range(k)]
     if geo is not None:
         st["reock"] = [geo.reock(plan, d) for d in range(k)]
+
+    # How many counties this plan cuts. Zero by construction when counties are
+    # the unit; a real and legally interesting count when precincts are, since
+    # §42.4(3) asks legislative maps to keep counties whole as far as equal
+    # population allows. Reporting it as zero for a precinct map, as the
+    # county-only assumption did, states the opposite of what happened.
+    st["unit"] = ia.unit
+    st["units"] = st["counties"]
+    if ia.unit == "counties":
+        st["county_splits"] = 0
+    else:
+        seen = {}
+        for c in range(ia.n):
+            seen.setdefault(ia.county[c], set()).add(plan.asg[c])
+        st["county_splits"] = sum(1 for ds in seen.values() if len(ds) > 1)
+        st["counties_total"] = len(seen)
     return st
 
 
@@ -1860,10 +1887,13 @@ def main(argv=None):
     ap.add_argument("--flat", action="store_true",
                     help="force the anneal+repair search even at precinct "
                          "scale, where it is not expected to find a legal map")
-    ap.add_argument("--unit", choices=["counties", "precincts"], default="counties",
+    ap.add_argument("--unit", choices=["counties", "precincts", "blocks"],
+                    default="counties",
                     help="atomic unit for districting: counties (congressional, "
-                         "k <= 6) or precincts (state legislature, k > 6). "
-                         "Precincts allow splitting counties")
+                         "k <= 6), precincts (state legislature, k > 6), or "
+                         "blocks (175,199 census blocks, for tolerances too "
+                         "tight for precincts to reach). Anything but counties "
+                         "allows splitting counties")
     ap.add_argument("--queen", action="store_true",
                     help="allow corner-only contiguity (queen adjacency). "
                          "Iowa Code 42.4(2) says corners do not count, so the "
@@ -1884,8 +1914,13 @@ def main(argv=None):
     # Precinct scale is legislative scale, and the flat search does not reach a
     # legal map there, so bisection is the default rather than something the
     # caller has to know to ask for.
-    if args.unit == "precincts" and not args.flat:
+    if args.unit != "counties" and not args.flat:
         args.bisect = True
+    # There is no block GeoJSON — 175,199 outlines is tens of megabytes that
+    # nothing would draw — so Reock and the PNG are unavailable at that unit.
+    # Every other metric is computed from the unit table and is unaffected.
+    if args.unit == "blocks":
+        args.no_map = True
     if args.workers <= 0:
         args.workers = default_workers(1)
 
@@ -1928,8 +1963,11 @@ def main(argv=None):
     # Skip when --no-bank is set (used for seeds after the first in best-of-N).
     hint_asg = None
     bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
-    bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
-    bank_file = os.path.join(bank_dir, f"k{k}.csv")
+    # A banked plan is a list of assignments positional in the unit table, so
+    # a k=50 county plan and a k=50 precinct plan are different objects that
+    # must not share a filename.
+    bank_tag = f"k{k}" if ia.unit == "counties" else f"k{k}_{ia.unit}"
+    bank_file = os.path.join(bank_dir, f"{bank_tag}.csv")
     hint_file = args.hint or bank_file
     if hint_file and os.path.exists(hint_file) and not args.no_bank:
         try:
@@ -2020,7 +2058,11 @@ def main(argv=None):
           f"({st['max_dev_pct']:.5f}% of ideal)")
     print(f"contiguity         {'PASS' if plan.all_ok() else 'FAIL'} "
           f"(rook; corner-only touches rejected)")
-    print(f"county splits      0 (whole counties by construction)")
+    if ia.unit == "counties":
+        print(f"county splits      0 (whole counties by construction)")
+    else:
+        print(f"county splits      {st['county_splits']} of "
+              f"{st['counties_total']} [42.4(3) prefers whole counties]")
     print(f"length-width       {st['lw_total_km']:,.1f} km cumulated "
           f"[42.4(4)(a), lower is better]")
     print(f"perimeter          {st['perimeter_km']:,.0f} km cumulated "
@@ -2064,10 +2106,14 @@ def main(argv=None):
     if legal:
         bank_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank")
         os.makedirs(bank_dir, exist_ok=True)
-        # Update co-occurrence memory for block derivation
-        n_runs = update_cooccurrence(k, plan.asg, ia)
-        bank_metrics = os.path.join(bank_dir, f"k{k}.json")
-        bank_csv = os.path.join(bank_dir, f"k{k}.csv")
+        # Update co-occurrence memory for block derivation. Only counties:
+        # the memory feeds seed_plan's pre-merging, and bisection never calls
+        # it, so at precinct scale this would accumulate tens of thousands of
+        # pairs per run that nothing ever reads.
+        if ia.unit == "counties":
+            update_cooccurrence(k, plan.asg, ia)
+        bank_metrics = os.path.join(bank_dir, f"{bank_tag}.json")
+        bank_csv = os.path.join(bank_dir, f"{bank_tag}.csv")
         prev = None
         if os.path.exists(bank_metrics):
             try:

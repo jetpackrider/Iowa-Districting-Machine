@@ -1,4 +1,22 @@
-import { IOWA_TOTAL, preflight, int } from "../format.js";
+import { IOWA_TOTAL, preflight, int, unitForK, COUNTY_LIMIT } from "../format.js";
+
+// Iowa's three real districting jobs. Picking one sets the district count and
+// a legal tolerance together, because the two are not independent: the 1%
+// ceiling is a percentage of an ideal that k determines.
+const MODES = [
+  {
+    id: "congress", label: "Congress", k: 4,
+    blurb: "4 US House districts from whole counties",
+  },
+  {
+    id: "senate", label: "State Senate", k: 50,
+    blurb: "50 districts, drawn from precincts",
+  },
+  {
+    id: "house", label: "State House", k: 100,
+    blurb: "100 districts, two per Senate district",
+  },
+];
 
 function shapeLabel(p) {
   if (p <= 1.5) return "every district evenly";
@@ -27,10 +45,22 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
   const k = Number(params.k) || 1;
   const ideal = IOWA_TOTAL / k;
   const onePct = Math.floor(0.01 * ideal);
-  const pf = preflight(k, Number(params.maxDeviation) || 0, params.deviationMode);
+  const unit = unitForK(k);
+  const precinct = unit === "precincts";
+  const pf = preflight(k, Number(params.maxDeviation) || 0, params.deviationMode, unit);
   const seeds = Number(params.seedCount) || 1;
 
   const preset = (patch) => () => setParams((p) => ({ ...p, ...patch }));
+  // Choosing a job sets its district count and the matching 1% ceiling at
+  // once, so the panel never sits in a state that is legal for neither.
+  const chooseMode = (m) => () =>
+    setParams((p) => ({
+      ...p,
+      k: m.k,
+      maxDeviation: Math.floor(0.01 * (IOWA_TOTAL / m.k)),
+      deviationMode: "range",
+    }));
+  const activeMode = MODES.find((m) => m.k === k)?.id ?? null;
 
   return (
     <form
@@ -42,13 +72,48 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
     >
       <h2 className="panel-title">Parameters</h2>
 
+      <div className="modes" role="group" aria-label="What to draw">
+        {MODES.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            className={`mode${activeMode === m.id ? " is-active" : ""}`}
+            onClick={chooseMode(m)}
+            title={m.blurb}
+          >
+            <span className="mode-label">{m.label}</span>
+            <span className="mode-k">k = {m.k}</span>
+          </button>
+        ))}
+      </div>
+
       <Field
         label="Districts (k)"
         hint={`ideal population ${int(ideal)} per district`}
-        tooltip="How many congressional districts to draw. Iowa currently has 4. Each district must have roughly equal population."
+        tooltip="How many districts to draw. Iowa has 4 US House seats, 50 state Senate seats and 100 state House seats. Every district must hold roughly the same number of people."
       >
-        <input type="number" min="1" max="99" value={params.k} onChange={set("k")} />
+        <input type="number" min="1" max="100" value={params.k} onChange={set("k")} />
       </Field>
+
+      {/* The unit is not a setting. Above six districts Polk County alone
+          outgrows a district, so whole-county maps stop existing and the
+          program has to draw from precincts. Saying so here is what keeps
+          "impossible" from looking like a bug. */}
+      <div className={`unit-note${precinct ? " is-precinct" : ""}`}>
+        {precinct ? (
+          <>
+            <strong>Drawing from precincts.</strong> Above {COUNTY_LIMIT} districts no
+            whole-county map exists — Polk County alone is bigger than one
+            district — so counties get split, as Iowa law allows for
+            legislative districts. 2,536 precincts, by recursive bisection.
+          </>
+        ) : (
+          <>
+            <strong>Drawing from whole counties.</strong> All 99 stay intact, as
+            the Iowa Constitution requires for congressional districts.
+          </>
+        )}
+      </div>
 
       <Field
         label="Max deviation (people)"
@@ -144,13 +209,15 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         <span>Stop on diminishing returns</span>
       </label>
 
-      <label
-        className="check"
-        title="Use accumulated memory to pre-merge counties that tend to land in the same district, for faster seeding. Off by default because it reduces map diversity — the memory builds up regardless, this only controls whether it is used. Turn on when you want one good map fast; leave off when comparing seeds."
-      >
-        <input type="checkbox" checked={params.blocks} onChange={set("blocks")} />
-        <span>Use block memory (faster, less diverse)</span>
-      </label>
+      {precinct ? null : (
+        <label
+          className="check"
+          title="Use accumulated memory to pre-merge counties that tend to land in the same district, for faster seeding. Off by default because it reduces map diversity — the memory builds up regardless, this only controls whether it is used. Turn on when you want one good map fast; leave off when comparing seeds."
+        >
+          <input type="checkbox" checked={params.blocks} onChange={set("blocks")} />
+          <span>Use block memory (faster, less diverse)</span>
+        </label>
+      )}
 
       <div className="row-2">
         <Field
@@ -183,12 +250,24 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
 
       <div className="divider" />
 
+      {/* The ratchet tightens compactness around an existing whole-county
+          plan. Precinct maps are drawn by bisection, which does not have the
+          rungs it works on, so the control is hidden rather than left to be
+          ticked and silently ignored. */}
+      {precinct ? (
+        <p className="note">
+          The compactness ratchet and corner contiguity apply to whole-county
+          maps only. Precinct maps are drawn by recursive bisection, which
+          keeps cuts on county lines where the population allows.
+        </p>
+      ) : (
       <label className="check" title="After finding a legal map, automatically improve its shape by tightening compactness step by step. Slower but produces tidier, more defensible districts.">
         <input type="checkbox" checked={params.ratchet} onChange={set("ratchet")} />
         <span>Compactness ratchet</span>
       </label>
+      )}
 
-      {params.ratchet ? (
+      {params.ratchet && !precinct ? (
         <div className="sub-block">
           <p className="note">
             Confirms a legal map is possible first, then tightens compactness over widening
@@ -256,13 +335,15 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         <span>Label counties on the map</span>
       </label>
 
-      <label
-        className="check"
-        title="Count counties that touch only at a corner as connected. Iowa law says they aren't, so maps made this way aren't strictly legal. But this unlocks options when you have many districts."
-      >
-        <input type="checkbox" checked={params.queen} onChange={set("queen")} />
-        <span>Allow corner contiguity</span>
-      </label>
+      {precinct ? null : (
+        <label
+          className="check"
+          title="Count counties that touch only at a corner as connected. Iowa law says they aren't, so maps made this way aren't strictly legal. But this unlocks options when you have many districts."
+        >
+          <input type="checkbox" checked={params.queen} onChange={set("queen")} />
+          <span>Allow corner contiguity</span>
+        </label>
+      )}
       {params.queen ? (
         <p className="note note-warn">
           Counties meeting only at a corner will count as contiguous. Iowa Code §42.4(2) says they

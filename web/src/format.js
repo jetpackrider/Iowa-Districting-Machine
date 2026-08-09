@@ -31,14 +31,25 @@ export function ago(iso) {
   return `${Math.floor(secs / 86400)}d ago`;
 }
 
+// Whole counties top out at six districts: at k=7 Polk alone exceeds one
+// district's ideal population, so no legal whole-county map exists at any
+// tolerance. Above that the map is drawn from precincts. Mirrors the same
+// threshold in runner.js and the solver's preflight.
+export const COUNTY_LIMIT = 6;
+export const unitForK = (k) => (k > COUNTY_LIMIT ? "precincts" : "counties");
+
 // Mirrors preflight() in iowa_redistrict.py: with whole counties, the largest
 // county alone can overflow a district, and no search can fix that.
-export function preflight(k, maxDeviation, deviationMode) {
-  if (k < 1 || k > 99) return { ok: false, message: "k must be between 1 and 99." };
+export function preflight(k, maxDeviation, deviationMode, unit = "counties") {
+  if (k < 1 || k > 100) return { ok: false, message: "k must be between 1 and 100." };
   const ideal = IOWA_TOTAL / k;
   const slack = deviationMode === "range" ? (maxDeviation * (k - 1)) / k : maxDeviation;
   const ceiling = ideal + slack;
-  if (LARGEST_COUNTY.pop > ceiling) {
+  // The overflow only binds when counties are atomic. Legislative maps are
+  // drawn from precincts, where Polk is split like anywhere else — so the
+  // check that correctly rules out a 7-district county map would wrongly
+  // rule out every legislative map.
+  if (unit !== "precincts" && LARGEST_COUNTY.pop > ceiling) {
     const need = Math.ceil(((LARGEST_COUNTY.pop - ideal) * k) / Math.max(k - 1, 1));
     return {
       ok: false,

@@ -1,26 +1,18 @@
 import { useEffect, useState } from "react";
 import MapView from "./MapView.jsx";
-import { loadOutlines, loadAssignment } from "../outlines.js";
+import { loadAssignment } from "../outlines.js";
 import { duration } from "../format.js";
 
-export default function MapCard({ record, seed, countyLabels = true }) {
-  const [outlines, setOutlines] = useState(null);
+// Outlines come from the app rather than being fetched here, because which
+// set is correct depends on the run: congressional maps are drawn on 99
+// counties, legislative maps on 2,536 precincts.
+export default function MapCard({ record, seed, countyLabels = true, outlines }) {
   const [assignment, setAssignment] = useState(null);
   const [error, setError] = useState(null);
 
   const running = record?.status === "running";
   const csv = seed?.files?.csv;
   const png = seed?.files?.png;
-
-  useEffect(() => {
-    let live = true;
-    loadOutlines()
-      .then((o) => live && setOutlines(o))
-      .catch((e) => live && setError(e.message));
-    return () => {
-      live = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (!csv) {

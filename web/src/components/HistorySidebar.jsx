@@ -13,7 +13,7 @@ function bestPerK(runs) {
   return [...best.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outlines }) {
+export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outlinesByUnit }) {
   const registry = bestPerK(runs);
 
   return (
@@ -46,12 +46,15 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outl
         <p className="history-empty">Past runs collect here, so you can compare seeds.</p>
       ) : (
         <ul className="history-list">
-          {runs.map((r) => (
+          {runs.map((r) => {
+            // Each run's thumbnail has to use the outlines it was drawn on.
+            const ol = outlinesByUnit?.[r.params?.unit === "precincts" ? "precincts" : "counties"];
+            return (
             <li key={r.id} className={r.id === currentId ? "is-current" : ""}>
               <button type="button" className="history-item" onClick={() => onOpen(r.id)}>
                 <div className="history-thumb">
-                  {r.assignment && outlines ? (
-                    <MiniMap outlines={outlines} assignment={r.assignment} />
+                  {r.assignment && ol ? (
+                    <MiniMap outlines={ol} assignment={r.assignment} />
                   ) : r.best?.ppMin != null ? (
                     <span className="thumb-pp">{dec(r.best.ppMin, 2)}</span>
                   ) : (
@@ -61,6 +64,9 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outl
                 <div className="history-body">
                   <div className="history-line1">
                     <strong>k = {r.params?.k}</strong>
+                    {r.params?.unit === "precincts" ? (
+                      <span className="tag tag-unit">precincts</span>
+                    ) : null}
                     <span className={`tag tag-${r.status}`}>{r.status}</span>
                   </div>
                   <div className="history-line2">
@@ -80,7 +86,8 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outl
                 ×
               </button>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </aside>

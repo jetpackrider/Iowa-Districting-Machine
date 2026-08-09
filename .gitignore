@@ -7,3 +7,9 @@ dist/
 .DS_Store
 last-run-log.txt
 files/bank/
+
+# Block-level data: 24 MB, rebuilt in ~30s by files/build_block_data.py.
+# Kept out of the repo so the Windows zip stays small.
+iowa_blocks.csv
+iowa_blocks_adjacency.json
+last-run-log.txt.server

@@ -8,7 +8,7 @@ import LogPane from "./components/LogPane.jsx";
 import HistorySidebar from "./components/HistorySidebar.jsx";
 import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun } from "./api.js";
 import { loadOutlines } from "./outlines.js";
-import { duration } from "./format.js";
+import { duration, unitForK } from "./format.js";
 
 const DEFAULTS = {
   k: 4,
@@ -39,11 +39,30 @@ export default function App() {
   const [error, setError] = useState(null);
   const [selectedSeed, setSelectedSeed] = useState(null);
   const [now, setNow] = useState(Date.now());
-  const [outlines, setOutlines] = useState(null);
+  const [outlinesByUnit, setOutlinesByUnit] = useState({});
+  const [outlineError, setOutlineError] = useState(null);
+
+  // The unit follows the district count, and so does which outline file the
+  // map needs. Precinct outlines are 741 KB against 86 KB for counties, so
+  // they are only fetched once something actually asks for them — either the
+  // current run or a legislative run sitting in history.
+  const shownUnit = record?.params?.unit || unitForK(params.k);
+  const needed = useMemo(() => {
+    const s = new Set([shownUnit]);
+    for (const r of history) s.add(r.params?.unit === "precincts" ? "precincts" : "counties");
+    return [...s];
+  }, [shownUnit, history]);
 
   useEffect(() => {
-    loadOutlines().then(setOutlines).catch(() => {});
-  }, []);
+    for (const unit of needed) {
+      if (outlinesByUnit[unit]) continue;
+      loadOutlines(unit)
+        .then((o) => setOutlinesByUnit((prev) => ({ ...prev, [unit]: o })))
+        .catch((e) => { if (unit === shownUnit) setOutlineError(e.message); });
+    }
+  }, [needed, outlinesByUnit, shownUnit]);
+
+  const outlines = outlinesByUnit[shownUnit] || null;
 
   const [dark, setDark] = useState(() => {
     try { return localStorage.getItem("idm-theme") === "dark"; } catch { return false; }
@@ -162,8 +181,10 @@ export default function App() {
         <div className="brand">
           <h1>Iowa Districting Machine</h1>
           <p>
-            Legal congressional maps from whole counties · Iowa Code ch. 42 · rook contiguity · no
-            political data
+            {shownUnit === "precincts"
+              ? "Legal state legislative maps from precincts"
+              : "Legal congressional maps from whole counties"}{" "}
+            · Iowa Code ch. 42 · rook contiguity · no political data
           </p>
         </div>
         <div className="status">
@@ -208,6 +229,7 @@ export default function App() {
 
         <div className="results">
           {error ? <div className="alert alert-bad">{error}</div> : null}
+          {outlineError ? <div className="alert alert-bad">{outlineError}</div> : null}
           {record?.error ? (
             <div className="alert alert-bad">
               <pre>{record.error}</pre>
@@ -215,7 +237,12 @@ export default function App() {
           ) : null}
 
           <SeedStrip record={record} selectedSeed={shown?.seed ?? null} onSelect={setSelectedSeed} />
-          <MapCard record={record} seed={shown} countyLabels={params.countyLabels} />
+          <MapCard
+            record={record}
+            seed={shown}
+            countyLabels={params.countyLabels}
+            outlines={outlines}
+          />
           <Metrics seed={shown} />
           <RatchetPanel seed={shown} />
           <LogPane log={log} running={running} />
@@ -226,7 +253,7 @@ export default function App() {
           currentId={record?.id ?? null}
           onOpen={onOpenHistory}
           onDelete={onDeleteHistory}
-          outlines={outlines}
+          outlinesByUnit={outlinesByUnit}
         />
       </main>
     </div>

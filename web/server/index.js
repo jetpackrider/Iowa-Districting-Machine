@@ -27,13 +27,18 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// County outlines in EPSG:5070, shared by the browser map and the solver's
-// Reock calculation. Static and immutable, so cache it hard.
+// Outlines in EPSG:5070, shared by the browser map and the solver's Reock
+// calculation. Static and immutable, so cache it hard. Legislative maps are
+// drawn on precincts, so which file to send depends on the run.
 app.get("/api/outlines", (req, res) => {
-  const file = path.join(REPO, "files", "iowa_counties.geojson");
+  const precincts = req.query.unit === "precincts";
+  const name = precincts ? "iowa_precincts.geojson" : "iowa_counties.geojson";
+  const file = path.join(REPO, "files", name);
   if (!fs.existsSync(file)) {
     return res.status(404).json({
-      error: "iowa_counties.geojson missing — run: python files/export_geojson.py --datadir files",
+      error: precincts
+        ? `${name} missing — run: python files/build_precinct_data.py --vtd <vtd.shp> --county-csv files/iowa_counties.csv --outdir files`
+        : `${name} missing — run: python files/export_geojson.py --datadir files`,
     });
   }
   res.setHeader("Cache-Control", "public, max-age=86400");

@@ -108,6 +108,29 @@ export function checkEnvironment() {
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
+// The largest map whole counties can make. Above this Polk County alone
+// exceeds one district's ideal population and no legal whole-county map
+// exists at any tolerance, which the solver proves at preflight.
+export const COUNTY_LIMIT = 6;
+
+// Precinct files are only required for legislative runs, so their absence is
+// reported when one is attempted rather than at startup.
+export function checkUnitData(unit) {
+  if (unit !== "precincts") return [];
+  const missing = [
+    "iowa_precincts.csv",
+    "iowa_precincts_adjacency.json",
+    "iowa_precincts.geojson",
+  ].filter((f) => !fs.existsSync(path.join(DATA_DIR, f)));
+  return missing.length
+    ? [
+        `Legislative maps need precinct data, missing: ${missing.join(", ")}. ` +
+          `Rebuild with: python files/build_precinct_data.py --vtd <vtd.shp> ` +
+          `--county-csv files/iowa_counties.csv --outdir files`,
+      ]
+    : [];
+}
+
 export function normalizeParams(raw = {}) {
   const int = (v, dflt) => {
     const n = Number.parseInt(v, 10);
@@ -117,8 +140,21 @@ export function normalizeParams(raw = {}) {
     const n = Number.parseFloat(v);
     return Number.isFinite(n) ? n : dflt;
   };
+  const k = clamp(int(raw.k, 4), 1, 100);
+  // Whole counties cannot make more than six districts — Polk alone outgrows
+  // one at k=7, which the solver proves rather than guesses. Past that the map
+  // has to be drawn from precincts, so the unit follows k unless the caller
+  // says otherwise. Without this the app answers "impossible" to any k above
+  // six, which is true of the county solver and useless to the person asking.
+  const unit =
+    raw.unit === "precincts" || raw.unit === "counties"
+      ? raw.unit
+      : k >= COUNTY_LIMIT + 1
+        ? "precincts"
+        : "counties";
   return {
-    k: clamp(int(raw.k, 4), 1, 99),
+    k,
+    unit,
     maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
     deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
     timeLimit: clamp(num(raw.timeLimit, 600), 5, 1800),
@@ -470,8 +506,12 @@ export class RunManager {
       "--datadir", DATA_DIR,
       "--outdir", dir,
     ];
+    if (params.unit === "precincts") args.push("--unit", "precincts");
     if (!params.countyLabels) args.push("--no-county-labels");
-    if (params.ratchet) {
+    // The ratchet tightens compactness around an existing whole-county plan.
+    // Precinct runs go through bisection instead, which would ignore the flag
+    // silently, so it is dropped here where the reason can be seen.
+    if (params.ratchet && params.unit !== "precincts") {
       args.push("--ratchet", "--shape-power", String(params.shapePower));
       if (params.proveEachRung) args.push("--prove-each-rung");
     }

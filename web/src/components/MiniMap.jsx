@@ -17,6 +17,11 @@ function blend(hex) {
 export default function MiniMap({ outlines, assignment }) {
   const paths = useMemo(() => {
     if (!outlines || !assignment) return null;
+    // The assignment is positional, so it only means anything against the
+    // outline set it was drawn on. A legislative run rendered against county
+    // outlines would silently colour the first 99 precincts and drop the
+    // rest, which reads as a plausible map and is not one.
+    if (assignment.length !== outlines.shapes.length) return null;
     const [minx, miny, maxx, maxy] = outlines.bounds;
     const W = 48, H = 34, PAD = 2;
     const s = Math.min((W - PAD * 2) / (maxx - minx), (H - PAD * 2) / (maxy - miny));
@@ -24,7 +29,7 @@ export default function MiniMap({ outlines, assignment }) {
     const oy = PAD + ((H - PAD * 2) - (maxy - miny) * s) / 2;
     const px = (x) => ox + (x - minx) * s;
     const py = (y) => oy + (maxy - y) * s;
-    return outlines.counties.map((c, i) => ({
+    return outlines.shapes.map((c, i) => ({
       d: c.rings.map((r) =>
         "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z"
       ).join(""),
@@ -34,10 +39,12 @@ export default function MiniMap({ outlines, assignment }) {
 
   if (!paths) return null;
 
+  // At 48x34 a stroke on every precinct is mud, so the fills carry it alone.
+  const stroke = paths.length > 200 ? "none" : "var(--line)";
   return (
     <svg width="48" height="34" viewBox="0 0 48 34" style={{ display: "block" }}>
       {paths.map((p, i) => (
-        <path key={i} d={p.d} fill={p.fill} stroke="var(--line)" strokeWidth="0.2" />
+        <path key={i} d={p.d} fill={p.fill} stroke={stroke} strokeWidth="0.2" />
       ))}
     </svg>
   );

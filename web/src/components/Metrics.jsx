@@ -41,6 +41,10 @@ export default function Metrics({ seed }) {
   // always present. Reock still needs a bounding circle from geopandas.
   const hasShape = Array.isArray(m.polsby_popper);
   const hasReock = Array.isArray(m.reock);
+  // A legislative map's building block is the precinct, so the per-district
+  // member count and the length-width note both describe precincts, not
+  // counties. Older runs have no unit recorded and were all county maps.
+  const precinct = m.unit === "precincts";
 
   return (
     <section className="panel">
@@ -50,7 +54,16 @@ export default function Metrics({ seed }) {
           <Chip pass={legal}>{legal ? "Within target" : "Over target"}</Chip>
           <Chip pass={withinOnePct}>Statutory 1%</Chip>
           <Chip pass>Rook contiguity</Chip>
-          <Chip pass>0 county splits</Chip>
+          {/* Whole-county maps split nothing by construction. Precinct maps
+              do split counties, and §42.4(3) prefers they did not, so the
+              real count is reported rather than a constant zero. */}
+          {precinct ? (
+            <Chip pass={m.county_splits === 0}>
+              {int(m.county_splits)} of {int(m.counties_total)} counties split
+            </Chip>
+          ) : (
+            <Chip pass>0 county splits</Chip>
+          )}
         </div>
       </div>
 
@@ -88,7 +101,7 @@ export default function Metrics({ seed }) {
             <th>District</th>
             <th className="num">Population</th>
             <th className="num">Dev from ideal</th>
-            <th className="num">Counties</th>
+            <th className="num">{precinct ? "Precincts" : "Counties"}</th>
             <th className="num">L−W km</th>
             {hasShape ? <th className="num">Polsby-Popper</th> : null}
             {hasReock ? <th className="num">Reock</th> : null}
@@ -116,7 +129,7 @@ export default function Metrics({ seed }) {
         </tbody>
       </table>
       <p className="table-note">
-        Length−width is the east−west spread of county centroids against the north−south spread,
+        Length−width is the east−west spread of {precinct ? "precinct" : "county"} centroids against the north−south spread,
         as §42.4(4)(a) defines it — not a bounding box.
       </p>
     </section>
