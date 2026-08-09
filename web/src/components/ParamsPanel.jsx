@@ -138,18 +138,27 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
             className="check"
             title="Iowa Code 42.4(3) says as few counties and cities as possible should be divided between districts. This tries to keep every city that fits inside one district whole. A city bigger than a district must still be split — Des Moines has 214,133 people and cannot fit in one. If holding every city whole leaves no legal map, the program falls back to splitting as few as it can and tells you. Needs census block precision, since only blocks know where city limits are."
           >
+            {/* Ticking this switches to blocks rather than sitting disabled
+                until the user works out why. City limits are only known to
+                the block table, so the option and the precision are one
+                choice, not two. */}
             <input
               type="checkbox"
               checked={params.keepCitiesWhole}
-              onChange={set("keepCitiesWhole")}
-              disabled={params.precision !== "blocks"}
+              onChange={(e) =>
+                setParams((p) => ({
+                  ...p,
+                  keepCitiesWhole: e.target.checked,
+                  precision: e.target.checked ? "blocks" : p.precision,
+                }))
+              }
             />
             <span>Keep cities whole where possible</span>
           </label>
-          {params.keepCitiesWhole && params.precision !== "blocks" ? (
-            <p className="note note-warn">
-              City limits are only known at census block precision. Switch
-              Precision to census blocks to use this.
+          {params.keepCitiesWhole ? (
+            <p className="note">
+              Uses census blocks, the only unit that knows where city limits
+              are. Slower — expect minutes rather than seconds.
             </p>
           ) : null}
         </>
@@ -165,7 +174,19 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
           }
           tooltip="What the map is built out of. Precincts are the normal voting units. Census blocks are much smaller, so districts can be balanced far more precisely — at k=100 blocks reach a 67-person spread where precincts stall around 315 — but the map is then shown at precinct resolution, since 175,199 shapes cannot be drawn in a browser. Iowa's own Legislative Services Agency draws from blocks."
         >
-          <select value={params.precision} onChange={set("precision")}>
+          <select
+            value={params.precision}
+            onChange={(e) =>
+              setParams((p) => ({
+                ...p,
+                precision: e.target.value,
+                // Cities are invisible at precinct precision, so dropping to
+                // precincts drops the option that depends on them.
+                keepCitiesWhole:
+                  e.target.value === "blocks" ? p.keepCitiesWhole : false,
+              }))
+            }
+          >
             <option value="precincts">Precincts (2,536)</option>
             <option value="blocks">Census blocks (175,199)</option>
           </select>

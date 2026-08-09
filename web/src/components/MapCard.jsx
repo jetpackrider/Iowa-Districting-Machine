@@ -38,8 +38,11 @@ export default function MapCard({ record, seed, countyLabels = true, outlines })
         <div className="map-empty">
           <h2>No map yet</h2>
           <p>
-            Set the parameters on the left and generate. Iowa never splits counties, so every map
-            is a partition of the 99 counties.
+            Set the parameters on the left and generate. Congressional maps are
+            a partition of the 99 counties, which Iowa's constitution does not
+            let you split. Legislative maps are drawn from precincts or census
+            blocks, where counties may be split and §42.4(3) asks for as few
+            divided counties and cities as possible.
           </p>
         </div>
       </section>

@@ -1585,6 +1585,11 @@ COUNTY_SPLIT_PENALTY = 6.0   # how much dearer an intra-county cut is
 CITY_SPLIT_PENALTY = 4.0     # and again inside a city, on top of that
 CITY_AWARE_SWEEP = True      # sweep whole cities; off only to measure its worth
 CITY_LOCK_SHARE = 0.35       # largest city, as a share of a district, worth locking
+# What one divided county or city costs the exact splitters, against a
+# tie-break of one unit moved. Large enough that the count dominates, since
+# §42.4(3) counts subdivisions divided and is indifferent to how far in.
+COUNTY_SPLIT_COST = 400
+CITY_SPLIT_COST = 250
 BISECT_DRIFT = 0.5           # share of its band an interior region may use
 
 
@@ -1743,23 +1748,95 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
                 for c in range(sub.n)]
 
         start = min(range(sub.n), key=lambda c: proj[c])
-        part, pop = set(), 0
+        order, pop = [], 0
         heap, seen = [(proj[start], start)], {start}
-        while heap and pop < aim:
+        # Absorb in order, recording every prefix that ends on a county line.
+        # Prim growth means every prefix is connected, so each is a usable
+        # cut, and a cut that stops where a county stops divides no county at
+        # all. Growth continues just past the target to reach the first county
+        # line beyond it, then stops — prefixes further out cannot land in the
+        # window and are not worth the pops.
+        aligned, passed = [], False
+        while heap:
             _, c = heapq.heappop(heap)
-            part.add(c)
+            order.append(c)
             pop += sub.pop[c]
+            if pop >= aim:
+                passed = True
             for v in sub.adj[c]:
                 if v not in seen:
                     seen.add(v)
                     heapq.heappush(heap, (proj[v], v))
+            nxt = heap[0][1] if heap else None
+            if nxt is None or sub.county[nxt] != sub.county[c]:
+                aligned.append((len(order), pop))
+                if passed:
+                    break
 
-        rest = everything - part
-        if not part or not rest or not sub.connected(rest):
-            continue
-        found.setdefault(frozenset(part), pop)
+        # The raw prefix nearest the target, plus the county-aligned prefixes
+        # nearest it. The aligned ones are what actually reduce the split
+        # count; the raw one is the fallback when none of them fit.
+        running, cuts = 0, []
+        for i, c in enumerate(order):
+            running += sub.pop[c]
+            if running >= aim:
+                cuts.append((i + 1, running))
+                break
+        cuts.extend(sorted(aligned, key=lambda t: abs(t[1] - aim))[:3])
+
+        for take, ppop in cuts:
+            part = set(order[:take])
+            rest = everything - part
+            if not part or not rest or not sub.connected(rest):
+                continue
+            found.setdefault(frozenset(part), ppop)
     ranked = sorted(found.items(), key=lambda kv: abs(kv[1] - aim))
     return [(set(p), pop) for p, pop in ranked[:want]]
+
+
+def _subdivision_splits(m, x, free, band, labelled, frozen_side=None):
+    """Weighted indicators for each county or city the cut divides.
+
+    A subdivision is divided when it has a unit on each side. Rather than one
+    variable per pair of units, each side gets a "present" flag over the
+    subdivision's members and the split follows from both being set. Members
+    outside the band are already committed, so their side is a constant and
+    a subdivision frozen on both sides is skipped: it is split however the
+    band is decided, and pricing it again would only distort the objective.
+
+    `labelled` is (label list, cost) pairs; blank labels are ignored, which is
+    what keeps unincorporated land from being treated as one giant city.
+    """
+    terms = []
+    for labels, cost in labelled:
+        groups = {}
+        for c in free:
+            if labels[c]:
+                groups.setdefault(labels[c], []).append(c)
+        for name, members in groups.items():
+            frozen = set()
+            if frozen_side is not None:
+                frozen = {frozen_side(c) for c in range(len(labels))
+                          if labels[c] == name and c not in band}
+            if len(frozen) == 2:
+                continue                      # already divided, nothing to save
+            present = []
+            for s in (0, 1):
+                if s in frozen:
+                    present.append(None)      # committed on this side already
+                else:
+                    p = m.NewBoolVar("")
+                    m.AddMaxEquality(p, [x[c, s] for c in members])
+                    present.append(p)
+            split = m.NewBoolVar("")
+            if present[0] is None:
+                m.Add(split >= present[1])
+            elif present[1] is None:
+                m.Add(split >= present[0])
+            else:
+                m.Add(split >= present[0] + present[1] - 1)
+            terms.append(cost * split)
+    return terms
 
 
 def _refine_two_way(sub: Iowa, part, win, radius, seconds, workers):
@@ -1832,8 +1909,16 @@ def _refine_two_way(sub: Iowa, part, win, radius, seconds, workers):
             else:
                 m.AddBoolOr(support).OnlyEnforceIf(x[c, s])
 
-    # The swept shape is already compact, so disturb it as little as possible.
-    m.Minimize(sum(1 - x[c, side[c]] for c in free))
+    # §42.4(3) counts subdivisions divided, not miles of boundary inside them,
+    # and the two come apart: a seam can clip three counties briefly or cut one
+    # deeply, and the edge price prefers the first while the statute prefers
+    # the second. So the count itself is the objective here, with the swept
+    # shape preserved only as a tie-break.
+    split_terms = _subdivision_splits(
+        m, x, free, band,
+        [(sub.county, COUNTY_SPLIT_COST), (sub.city, CITY_SPLIT_COST)],
+        frozen_side=lambda c: side[c])
+    m.Minimize(sum(split_terms) + sum(1 - x[c, side[c]] for c in free))
     for c in free:
         m.AddHint(x[c, side[c]], 1)
 
@@ -1915,8 +2000,15 @@ def _exact_two_way(sub: Iowa, win, seconds, workers, hint=None):
             if sub.city[u] and sub.city[u] == sub.city[v]:
                 w *= CITY_SPLIT_PENALTY
             cut_terms.append(int(round(w)) * b)
-    if cut_terms:
-        m.Minimize(sum(cut_terms))
+    # Seam length keeps the halves compact; the split counts keep the seam on
+    # political boundaries. Both matter and they are not the same thing, so
+    # both are in the objective — the counts scaled to dominate, because a
+    # county divided is a statutory fact and a slightly longer seam is not.
+    split_terms = _subdivision_splits(
+        m, x, range(n), set(range(n)),
+        [(sub.county, COUNTY_SPLIT_COST * 100), (sub.city, CITY_SPLIT_COST * 100)])
+    if cut_terms or split_terms:
+        m.Minimize(sum(cut_terms) + sum(split_terms))
 
     if hint is not None:
         for c in range(n):
