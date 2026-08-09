@@ -116,19 +116,23 @@ export const COUNTY_LIMIT = 6;
 // Precinct files are only required for legislative runs, so their absence is
 // reported when one is attempted rather than at startup.
 export function checkUnitData(unit) {
-  if (unit !== "precincts") return [];
-  const missing = [
-    "iowa_precincts.csv",
-    "iowa_precincts_adjacency.json",
-    "iowa_precincts.geojson",
-  ].filter((f) => !fs.existsSync(path.join(DATA_DIR, f)));
-  return missing.length
-    ? [
-        `Legislative maps need precinct data, missing: ${missing.join(", ")}. ` +
-          `Rebuild with: python files/build_precinct_data.py --vtd <vtd.shp> ` +
-          `--county-csv files/iowa_counties.csv --outdir files`,
-      ]
-    : [];
+  if (unit === "counties") return [];
+  const need = ["iowa_precincts.csv", "iowa_precincts_adjacency.json",
+                "iowa_precincts.geojson"];
+  // Block data is 24 MB and not shipped, so it is checked only when asked
+  // for, and the message says how to make it.
+  if (unit === "blocks") need.push("iowa_blocks.csv", "iowa_blocks_adjacency.json");
+  const missing = need.filter((f) => !fs.existsSync(path.join(DATA_DIR, f)));
+  if (!missing.length) return [];
+  const blocky = missing.some((f) => f.startsWith("iowa_blocks"));
+  return [
+    `Missing data for ${unit}: ${missing.join(", ")}. Rebuild with: ` +
+      (blocky
+        ? `python files/build_block_data.py --blocks <tabblock20.shp> ` +
+          `--precinct-csv files/iowa_precincts.csv --vtd <vtd.shp> --outdir files`
+        : `python files/build_precinct_data.py --vtd <vtd.shp> ` +
+          `--county-csv files/iowa_counties.csv --outdir files`),
+  ];
 }
 
 export function normalizeParams(raw = {}) {
@@ -146,15 +150,20 @@ export function normalizeParams(raw = {}) {
   // has to be drawn from precincts, so the unit follows k unless the caller
   // says otherwise. Without this the app answers "impossible" to any k above
   // six, which is true of the county solver and useless to the person asking.
+  // Legislative runs can go finer still. Precincts average 1,258 people
+  // against a House district of 31,904, so at k=100 a cut has to land in a
+  // window narrower than one precinct and often cannot; blocks average 18.
+  const precision = raw.precision === "blocks" ? "blocks" : "precincts";
   const unit =
-    raw.unit === "precincts" || raw.unit === "counties"
+    raw.unit === "precincts" || raw.unit === "counties" || raw.unit === "blocks"
       ? raw.unit
       : k >= COUNTY_LIMIT + 1
-        ? "precincts"
+        ? precision
         : "counties";
   return {
     k,
     unit,
+    precision,
     maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
     deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
     timeLimit: clamp(num(raw.timeLimit, 600), 5, 1800),
@@ -506,7 +515,7 @@ export class RunManager {
       "--datadir", DATA_DIR,
       "--outdir", dir,
     ];
-    if (params.unit === "precincts") args.push("--unit", "precincts");
+    if (params.unit !== "counties") args.push("--unit", params.unit);
     if (!params.countyLabels) args.push("--no-county-labels");
     // The ratchet tightens compactness around an existing whole-county plan.
     // Precinct runs go through bisection instead, which would ignore the flag
@@ -601,8 +610,17 @@ export class RunManager {
           if (fs.existsSync(f)) slot.files[key] = `/out/${held.record.id}/plan_${tag}.${ext}`;
         }
 
+        // A block plan has 175,199 rows and no drawable geometry, so the
+        // solver also writes a precinct rollup. That is what the map and the
+        // thumbnails use; the block CSV above stays the plan of record and
+        // is still what the download link points at.
+        const rollup = path.join(dir, `plan_${tag}_precincts.csv`);
+        if (params.unit === "blocks" && fs.existsSync(rollup)) {
+          slot.files.mapCsv = `/out/${held.record.id}/plan_${tag}_precincts.csv`;
+        }
+
         // Store the assignment for duplicate detection and inline thumbnails.
-        const csvPath = path.join(dir, `plan_${tag}.csv`);
+        const csvPath = slot.files.mapCsv ? rollup : path.join(dir, `plan_${tag}.csv`);
         if (fs.existsSync(csvPath)) {
           try {
             slot.assignment = [];

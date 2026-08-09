@@ -8,7 +8,7 @@ import LogPane from "./components/LogPane.jsx";
 import HistorySidebar from "./components/HistorySidebar.jsx";
 import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun } from "./api.js";
 import { loadOutlines } from "./outlines.js";
-import { duration, unitForK } from "./format.js";
+import { duration, unitForK, outlineUnitFor } from "./format.js";
 
 const DEFAULTS = {
   k: 4,
@@ -27,6 +27,7 @@ const DEFAULTS = {
   patience: 5,
   diminishingReturns: false,
   blocks: false,
+  precision: "precincts",
 };
 
 export default function App() {
@@ -46,10 +47,10 @@ export default function App() {
   // map needs. Precinct outlines are 741 KB against 86 KB for counties, so
   // they are only fetched once something actually asks for them — either the
   // current run or a legislative run sitting in history.
-  const shownUnit = record?.params?.unit || unitForK(params.k);
+  const shownUnit = outlineUnitFor(record?.params?.unit || unitForK(params.k));
   const needed = useMemo(() => {
     const s = new Set([shownUnit]);
-    for (const r of history) s.add(r.params?.unit === "precincts" ? "precincts" : "counties");
+    for (const r of history) s.add(outlineUnitFor(r.params?.unit));
     return [...s];
   }, [shownUnit, history]);
 

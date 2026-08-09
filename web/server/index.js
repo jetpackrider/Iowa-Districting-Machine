@@ -6,7 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, summarize, findPython } from "./runner.js";
+import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, checkUnitData, summarize, findPython } from "./runner.js";
 
 const PORT = Number(process.env.PORT || 5175);
 const app = express();
@@ -53,6 +53,10 @@ app.post("/api/runs", (req, res) => {
   const problems = checkEnvironment();
   if (problems.length) return res.status(503).json({ error: problems.join("\n") });
   const params = normalizeParams(req.body);
+  // Precinct and block data are checked here rather than at startup, so a
+  // congressional run never fails over data it does not use.
+  const dataProblems = checkUnitData(params.unit);
+  if (dataProblems.length) return res.status(503).json({ error: dataProblems.join("\n") });
   const record = runs.start(params);
   res.status(201).json(record);
 });

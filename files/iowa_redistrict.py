@@ -217,10 +217,16 @@ class Iowa:
         # itself; for precincts it is the parent, which is what lets a
         # legislative map report how many counties it had to split.
         self.county = []
+        # For blocks, the precinct they sit in. A block plan is exact but has
+        # no drawable geometry, so this is what lets it be rolled up to
+        # something the map can show.
+        self.parent = [] if unit == "blocks" else None
         with open(csv_file) as fh:
             for row in csv.DictReader(fh):
                 self.names.append(row[name_col])
                 self.county.append(row.get("county", row[name_col]))
+                if self.parent is not None:
+                    self.parent.append(row["precinct"])
                 self.pop.append(int(row["population"]))
                 self.x.append(float(row["x_utm"]))
                 self.y.append(float(row["y_utm"]))
@@ -289,9 +295,10 @@ class Iowa:
         remap = {c: i for i, c in enumerate(members)}
         sub = object.__new__(Iowa)
         sub.unit = self.unit
-        sub.parent = members
+        sub.parent_index = members
         sub.names = [self.names[c] for c in members]
         sub.county = [self.county[c] for c in members]
+        sub.parent = None if self.parent is None else [self.parent[c] for c in members]
         sub.pop = [self.pop[c] for c in members]
         sub.x = [self.x[c] for c in members]
         sub.y = [self.y[c] for c in members]
@@ -1805,8 +1812,8 @@ def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
         # the labels are rolled back and the next candidate tried.
         saved_label = label[0]
         for part, ppop in cands:
-            left = [sub.parent[c] for c in sorted(part)]
-            right = [sub.parent[c] for c in range(sub.n) if c not in part]
+            left = [sub.parent_index[c] for c in sorted(part)]
+            right = [sub.parent_index[c] for c in range(sub.n) if c not in part]
             if rec(left, ka, depth + 1) and rec(right, kb, depth + 1):
                 if verbose and depth <= 2:
                     print(f"    depth {depth}: {pop:,} -> {ppop:,} ({ka}d) + "
@@ -2098,6 +2105,36 @@ def main(argv=None):
         fh.write("county,district,population\n")
         for c in range(ia.n):
             fh.write(f"{ia.names[c]},{plan.asg[c] + 1},{ia.pop[c]}\n")
+    # A block plan is exact but undrawable: 175,199 outlines is not something
+    # a browser renders. Roll it up to precincts, which the map can draw, by
+    # giving each precinct the district holding most of its people. Where a
+    # precinct is genuinely split that colour is an approximation, so the
+    # count of split precincts rides along and the UI says so rather than
+    # letting the map imply a precision it does not have. The block CSV above
+    # remains the authoritative plan.
+    if ia.unit == "blocks" and ia.parent:
+        tally = {}
+        for c in range(ia.n):
+            d = plan.asg[c] + 1
+            per = tally.setdefault(ia.parent[c], {})
+            per[d] = per.get(d, 0) + ia.pop[c]
+        split = sum(1 for v in tally.values() if len(v) > 1)
+        st["split_precincts"] = split
+        st["precincts_total"] = len(tally)
+        # Written in the precinct file's own order so the row positions line
+        # up with the outline file the map is drawn from.
+        order = [r["precinct"] for r in
+                 csv.DictReader(open(os.path.join(args.datadir, "iowa_precincts.csv")))]
+        roll_path = os.path.join(args.outdir, f"plan_{tag}_precincts.csv")
+        with open(roll_path, "w") as fh:
+            fh.write("precinct,district,population\n")
+            for name in order:
+                v = tally.get(name, {})
+                d = max(v, key=v.get) if v else 0
+                fh.write(f"{name},{d},{sum(v.values())}\n")
+        print(f"wrote {roll_path} "
+              f"({split} of {len(tally)} precincts split across districts)")
+
     json.dump(st, open(os.path.join(args.outdir, f"plan_{tag}.json"), "w"), indent=2)
     print(f"\nwrote {args.outdir}/plan_{tag}.csv")
 

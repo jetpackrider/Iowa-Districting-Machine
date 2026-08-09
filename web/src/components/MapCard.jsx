@@ -11,8 +11,12 @@ export default function MapCard({ record, seed, countyLabels = true, outlines })
   const [error, setError] = useState(null);
 
   const running = record?.status === "running";
-  const csv = seed?.files?.csv;
   const png = seed?.files?.png;
+  // A block plan is 175,199 rows keyed to geometry the browser cannot draw,
+  // so the map reads the precinct rollup the solver writes alongside it. The
+  // download link still offers the block plan, which is the real one.
+  const csv = seed?.files?.mapCsv || seed?.files?.csv;
+  const download = seed?.files?.csv;
 
   useEffect(() => {
     if (!csv) {
@@ -55,8 +59,8 @@ export default function MapCard({ record, seed, countyLabels = true, outlines })
         </h2>
         <span className="panel-meta">
           {seed?.elapsedMs ? duration(seed.elapsedMs) : null}
-          {csv ? (
-            <a href={csv} download>
+          {download ? (
+            <a href={download} download>
               CSV
             </a>
           ) : null}

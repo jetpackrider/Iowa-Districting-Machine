@@ -44,7 +44,8 @@ export default function Metrics({ seed }) {
   // A legislative map's building block is the precinct, so the per-district
   // member count and the length-width note both describe precincts, not
   // counties. Older runs have no unit recorded and were all county maps.
-  const precinct = m.unit === "precincts";
+  const precinct = m.unit === "precincts" || m.unit === "blocks";
+  const blocks = m.unit === "blocks";
 
   return (
     <section className="panel">
@@ -101,7 +102,7 @@ export default function Metrics({ seed }) {
             <th>District</th>
             <th className="num">Population</th>
             <th className="num">Dev from ideal</th>
-            <th className="num">{precinct ? "Precincts" : "Counties"}</th>
+            <th className="num">{blocks ? "Blocks" : precinct ? "Precincts" : "Counties"}</th>
             <th className="num">L−W km</th>
             {hasShape ? <th className="num">Polsby-Popper</th> : null}
             {hasReock ? <th className="num">Reock</th> : null}
@@ -128,8 +129,18 @@ export default function Metrics({ seed }) {
           ))}
         </tbody>
       </table>
+      {blocks ? (
+        <p className="table-note">
+          Drawn from {int(m.k && m.units ? m.units.reduce((a, b) => a + b, 0) : 0)} census
+          blocks. The map above is shown at precinct resolution because
+          175,199 shapes cannot be drawn in a browser, so the{" "}
+          <strong>{int(m.split_precincts)}</strong> precincts that straddle a
+          district boundary are coloured by whichever district holds most of
+          their people. The downloadable CSV is the exact block-level plan.
+        </p>
+      ) : null}
       <p className="table-note">
-        Length−width is the east−west spread of {precinct ? "precinct" : "county"} centroids against the north−south spread,
+        Length−width is the east−west spread of {blocks ? "block" : precinct ? "precinct" : "county"} centroids against the north−south spread,
         as §42.4(4)(a) defines it — not a bounding box.
       </p>
     </section>

@@ -1,9 +1,15 @@
 # Iowa Districting Machine
 
-Draws legal Iowa congressional maps from whole counties, for any number of
-districts. Iowa is the rare state where this is a clean combinatorial problem:
-the constitution forbids splitting counties, so a map is just a partition of the
-99 of them.
+Draws legal Iowa districting maps — congressional from whole counties, state
+legislative from precincts or census blocks. Iowa is the rare state where the
+congressional case is a clean combinatorial problem: the constitution forbids
+splitting counties, so a map is just a partition of the 99 of them.
+
+Whole counties run out at six districts. At seven, Polk County alone holds more
+people than one district may, so no legal whole-county map exists at any
+tolerance — the program proves that rather than failing to find one. Above six
+districts it draws from precincts instead, splitting counties as Iowa law allows
+for legislative districts.
 
 ## Running it
 
@@ -26,12 +32,21 @@ and tells you where to get them if either is missing:
 
 ## What you get
 
-Set the number of districts, the population tolerance and how long to search,
-then generate. The map is drawn in the browser — hover a county to see which
-district it landed in. Every run is saved and listed in the sidebar so you can
-compare seeds.
+Pick one of the three jobs Iowa actually has — **Congress** (4), **State
+Senate** (50), **State House** (100) — or set the district count yourself. Then
+choose a tolerance and generate. The map is drawn in the browser; hover a county
+or precinct to see which district it landed in. Every run is saved and listed in
+the sidebar so you can compare seeds.
 
-Two things worth finding:
+Three things worth finding:
+
+**Precision** — legislative maps offer precincts or census blocks. Precincts
+average 1,258 people; a House district holds 31,904, so a cut has to land in a
+window narrower than one precinct and sometimes cannot. Blocks average 18 people
+and get much closer: at 100 districts, blocks land a 67-person spread where
+precincts stall around 315. Block maps are shown at precinct resolution, since
+175,199 shapes cannot be drawn in a browser, and the app says how many precincts
+that approximates.
 
 **Best of N** — set *Seeds to try* above 1 and it runs that many searches in
 parallel, keeps every legal map, and ranks them on shape.

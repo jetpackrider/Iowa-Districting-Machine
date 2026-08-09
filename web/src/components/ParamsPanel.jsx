@@ -102,10 +102,13 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       <div className={`unit-note${precinct ? " is-precinct" : ""}`}>
         {precinct ? (
           <>
-            <strong>Drawing from precincts.</strong> Above {COUNTY_LIMIT} districts no
-            whole-county map exists — Polk County alone is bigger than one
-            district — so counties get split, as Iowa law allows for
-            legislative districts. 2,536 precincts, by recursive bisection.
+            <strong>
+              Drawing from {params.precision === "blocks" ? "census blocks" : "precincts"}.
+            </strong>{" "}
+            Above {COUNTY_LIMIT} districts no whole-county map exists — Polk
+            County alone is bigger than one district — so counties get split,
+            as Iowa law allows for legislative districts. Drawn by recursive
+            bisection.
           </>
         ) : (
           <>
@@ -114,6 +117,23 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
           </>
         )}
       </div>
+
+      {precinct ? (
+        <Field
+          label="Precision"
+          hint={
+            params.precision === "blocks"
+              ? "175,199 blocks · ~18 people each · tightest maps"
+              : "2,536 precincts · ~1,258 people each · faster to load"
+          }
+          tooltip="What the map is built out of. Precincts are the normal voting units. Census blocks are much smaller, so districts can be balanced far more precisely — at k=100 blocks reach a 67-person spread where precincts stall around 315 — but the map is then shown at precinct resolution, since 175,199 shapes cannot be drawn in a browser. Iowa's own Legislative Services Agency draws from blocks."
+        >
+          <select value={params.precision} onChange={set("precision")}>
+            <option value="precincts">Precincts (2,536)</option>
+            <option value="blocks">Census blocks (175,199)</option>
+          </select>
+        </Field>
+      ) : null}
 
       <Field
         label="Max deviation (people)"

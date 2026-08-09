@@ -1,4 +1,4 @@
-import { ago, dec, int } from "../format.js";
+import { ago, dec, int, outlineUnitFor } from "../format.js";
 import MiniMap from "./MiniMap.jsx";
 
 function bestPerK(runs) {
@@ -48,7 +48,7 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outl
         <ul className="history-list">
           {runs.map((r) => {
             // Each run's thumbnail has to use the outlines it was drawn on.
-            const ol = outlinesByUnit?.[r.params?.unit === "precincts" ? "precincts" : "counties"];
+            const ol = outlinesByUnit?.[outlineUnitFor(r.params?.unit)];
             return (
             <li key={r.id} className={r.id === currentId ? "is-current" : ""}>
               <button type="button" className="history-item" onClick={() => onOpen(r.id)}>
@@ -64,8 +64,8 @@ export default function HistorySidebar({ runs, currentId, onOpen, onDelete, outl
                 <div className="history-body">
                   <div className="history-line1">
                     <strong>k = {r.params?.k}</strong>
-                    {r.params?.unit === "precincts" ? (
-                      <span className="tag tag-unit">precincts</span>
+                    {r.params?.unit && r.params.unit !== "counties" ? (
+                      <span className="tag tag-unit">{r.params.unit}</span>
                     ) : null}
                     <span className={`tag tag-${r.status}`}>{r.status}</span>
                   </div>

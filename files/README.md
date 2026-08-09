@@ -1,4 +1,4 @@
-# Iowa congressional redistricting generator
+# Iowa redistricting generator
 
 Draws a legal Iowa congressional map from whole counties for any district count
 you ask for. Iowa is the rare state where this is a clean combinatorial problem:
@@ -134,6 +134,51 @@ Note that when the program cannot find a map it reports "no legal map within
 budget" — that is a statement about the search, not a proof of impossibility,
 except in the preflight case above.
 
+## Legislative maps
+
+Impossible *with whole counties*, that is. Iowa's constitution protects counties
+for congressional districts; the legislature's own districts may split them. So
+above `k = 6` the unit changes and the map becomes possible again:
+
+```bash
+python3 iowa_redistrict.py -k 50  --unit precincts --max-deviation 638
+python3 iowa_redistrict.py -k 100 --unit blocks    --max-deviation 100
+```
+
+`--unit precincts` or `--unit blocks` switches to **recursive bisection**, which
+splits a region holding *kk* districts into two holding `kk//2` and the rest and
+recurses to single districts. Each part is grown outward from one seed, so
+contiguity holds by construction rather than by constraint; a swept cut is
+nudged into the population window by CP-SAT across a frozen seam, and where that
+is not enough the whole region is modelled exactly. A cut that is legal itself
+can still strand a child region that cannot be cut at all, so failures backtrack
+and try another direction.
+
+The flat anneal-and-repair search does not work at this scale — it leaves a
+repair band of ~650 precincts that CP-SAT will not close — so bisection is the
+default whenever the unit is not counties. `--flat` forces the old path.
+
+Cuts prefer county lines: the sweep orders by county position first and the
+exact model prices an intra-county cut above a county-line one, which is what
+§42.4(3) asks for. Measured:
+
+| | range | time | counties split |
+|---|---|---|---|
+| `-k 50 --unit precincts --max-deviation 638` | 540 | 1.5 s | 33 of 99 |
+| `-k 100 --unit precincts --max-deviation 638` | 623 | 23 s | 53 of 99 |
+| `-k 100 --unit blocks --max-deviation 100` | **67** | 50 s | 49 of 99 |
+
+Precincts run out before blocks do. A House district holds 31,904 people and
+precincts average 1,258, so the two halves of a cut must land in a window
+narrower than one of them; at a 100-person range there are regions where no
+contiguous split exists at all, which CP-SAT proves rather than merely failing
+to find. Blocks average 18 people and have the slack. Iowa's own Legislative
+Services Agency draws from blocks for this reason.
+
+Block plans have no drawable geometry — 175,199 outlines — so a run also writes
+`plan_<tag>_precincts.csv`, rolling each precinct up to the district holding
+most of its people, for the map to display. The block CSV is the plan of record.
+
 ## Files
 
 - `iowa_redistrict.py` — the generator
@@ -145,6 +190,12 @@ except in the preflight case above.
   and by Reock
 - `iowa_counties.gpkg` — source polygons; only `--png` and `export_geojson.py`
   read this
+- `build_precinct_data.py` — builds the precinct bundle from the Census VTD
+  shapefile and PL 94-171
+- `iowa_precincts.csv`, `iowa_precincts_adjacency.json`,
+  `iowa_precincts.geojson` — 2,536 precincts, same shape as the county files
+- `build_block_data.py` — builds the block bundle. Its output is 24 MB and is
+  not committed; rebuild it in about 30 seconds when you want `--unit blocks`
 
 ## Dependencies
 
@@ -171,3 +222,27 @@ python3 build_data.py --pdf iowa_county_population.pdf --outdir data
 Because the boundary file is generalised, Polsby-Popper scores run slightly
 higher than they would on full-resolution TIGER/Line geometry. Relative
 comparisons between plans are unaffected.
+
+### Precincts and blocks
+
+Legislative maps need a unit smaller than the county. Both bundles take their
+population from PL 94-171 directly — precincts from summary level 700, which the
+Census publishes per voting district, and blocks from summary level 750 — joined
+to the TIGER geometry on FIPS and VTD codes. Each build checksums against the
+statewide 3,190,369 and against the level above it, and refuses to write on a
+mismatch.
+
+Do not substitute an areal split of county totals. Apportioning a county's
+population across its precincts by land area assumes uniform density; measured
+against the real figures it was wrong by more than the entire legal tolerance on
+1,421 of 2,536 precincts, at worst reporting 34,701 people where there were
+2,253. Every population-equality number computed from it would be fiction.
+
+```bash
+python3 build_precinct_data.py --vtd tl_2020_19_vtd20.shp \
+    --county-csv iowa_counties.csv --outdir .
+python3 build_block_data.py --blocks tl_2020_19_tabblock20.shp \
+    --precinct-csv iowa_precincts.csv --vtd tl_2020_19_vtd20.shp --outdir .
+```
+
+Both download the PL 94-171 file themselves if `--pl-dir` is not given.

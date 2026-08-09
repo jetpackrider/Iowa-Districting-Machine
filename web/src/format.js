@@ -38,6 +38,12 @@ export function ago(iso) {
 export const COUNTY_LIMIT = 6;
 export const unitForK = (k) => (k > COUNTY_LIMIT ? "precincts" : "counties");
 
+// Which outline file a run is drawn with. Block plans have no drawable
+// geometry of their own — 175,199 shapes — so they are shown rolled up to
+// the precincts they sit in.
+export const outlineUnitFor = (unit) =>
+  unit === "precincts" || unit === "blocks" ? "precincts" : "counties";
+
 // Mirrors preflight() in iowa_redistrict.py: with whole counties, the largest
 // county alone can overflow a district, and no search can fix that.
 export function preflight(k, maxDeviation, deviationMode, unit = "counties") {
