@@ -119,6 +119,43 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       </div>
 
       {precinct ? (
+        <>
+          <label
+            className="check"
+            title="Iowa's constitution (art. III sec. 35) says each state senate district is made of exactly two state house districts. With this on, the senate map is drawn first and each of its districts is halved, so the two maps nest. Without it the house map is drawn on its own and will not line up with any senate map. Needs an even number of districts."
+          >
+            <input type="checkbox" checked={params.nested} onChange={set("nested")} />
+            <span>Nest house districts in senate districts</span>
+          </label>
+          {params.nested && k % 2 ? (
+            <p className="note note-warn">
+              Nesting needs an even number of districts; {k} cannot be split
+              into pairs.
+            </p>
+          ) : null}
+
+          <label
+            className="check"
+            title="Iowa Code 42.4(3) says as few counties and cities as possible should be divided between districts. This tries to keep every city that fits inside one district whole. A city bigger than a district must still be split — Des Moines has 214,133 people and cannot fit in one. If holding every city whole leaves no legal map, the program falls back to splitting as few as it can and tells you. Needs census block precision, since only blocks know where city limits are."
+          >
+            <input
+              type="checkbox"
+              checked={params.keepCitiesWhole}
+              onChange={set("keepCitiesWhole")}
+              disabled={params.precision !== "blocks"}
+            />
+            <span>Keep cities whole where possible</span>
+          </label>
+          {params.keepCitiesWhole && params.precision !== "blocks" ? (
+            <p className="note note-warn">
+              City limits are only known at census block precision. Switch
+              Precision to census blocks to use this.
+            </p>
+          ) : null}
+        </>
+      ) : null}
+
+      {precinct ? (
         <Field
           label="Precision"
           hint={

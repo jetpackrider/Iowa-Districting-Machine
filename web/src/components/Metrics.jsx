@@ -65,6 +65,13 @@ export default function Metrics({ seed }) {
           ) : (
             <Chip pass>0 county splits</Chip>
           )}
+          {/* A city bigger than a district cannot be whole, so the honest
+              comparison is against that floor, not against zero. */}
+          {m.city_splits != null ? (
+            <Chip pass={m.city_pieces === m.city_pieces_floor}>
+              {int(m.city_splits)} of {int(m.cities_total)} cities split
+            </Chip>
+          ) : null}
         </div>
       </div>
 
@@ -129,6 +136,15 @@ export default function Metrics({ seed }) {
           ))}
         </tbody>
       </table>
+      {m.city_splits != null ? (
+        <p className="table-note">
+          §42.4(3) asks for as few divided counties and cities as possible.
+          This map cuts cities <strong>{int(m.city_pieces)}</strong> times
+          against an arithmetic floor of <strong>{int(m.city_pieces_floor)}</strong>
+          {" "}— the floor is not zero because a city larger than a district
+          cannot fit in one, and Des Moines alone must touch several.
+        </p>
+      ) : null}
       {blocks ? (
         <p className="table-note">
           Drawn from {int(m.k && m.units ? m.units.reduce((a, b) => a + b, 0) : 0)} census

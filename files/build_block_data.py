@@ -44,8 +44,11 @@ PL_URL = ("https://www2.census.gov/programs-surveys/decennial/2020/data/"
           "01-Redistricting_File--PL_94-171/Iowa/ia2020.pl.zip")
 
 GEO_SUMLEV, GEO_LOGRECNO, GEO_GEOCODE, GEO_COUNTY, GEO_VTD = 2, 7, 9, 14, 77
+GEO_PLACE, GEO_NAME = 29, 86
 SEG_LOGRECNO, SEG_P0010001 = 4, 5
 SUMLEV_BLOCK = "750"
+SUMLEV_PLACE = "160"
+NO_PLACE = "99999"          # the code for "not in any incorporated place"
 
 
 def load_pl_blocks(pl_dir=None):
@@ -71,14 +74,21 @@ def load_pl_blocks(pl_dir=None):
             f = ln.rstrip("\n").split("|")
             pops[f[SEG_LOGRECNO]] = int(f[SEG_P0010001])
 
+    # Incorporated place names, so a block can say which city it is in.
+    # §42.4(3) counts split cities as well as split counties, and blocks nest
+    # inside places, so the geo header carries the parent place on every
+    # block record — no spatial join and no place shapefile needed.
+    city_name = {}
     out = {}
     with open(os.path.join(pl_dir, "iageo2020.pl"), encoding="latin-1") as fh:
         for ln in fh:
             f = ln.rstrip("\n").split("|")
-            if f[GEO_SUMLEV] != SUMLEV_BLOCK:
-                continue
-            out[f[GEO_GEOCODE]] = (pops[f[GEO_LOGRECNO]], f[GEO_COUNTY], f[GEO_VTD])
-    return out
+            if f[GEO_SUMLEV] == SUMLEV_PLACE:
+                city_name[f[GEO_PLACE]] = f[GEO_NAME]
+            elif f[GEO_SUMLEV] == SUMLEV_BLOCK:
+                out[f[GEO_GEOCODE]] = (pops[f[GEO_LOGRECNO]], f[GEO_COUNTY],
+                                       f[GEO_VTD], f[GEO_PLACE])
+    return out, city_name
 
 
 def main(argv=None):
@@ -103,8 +113,9 @@ def main(argv=None):
 
     t0 = time.time()
     print("loading PL 94-171 block table...")
-    pl = load_pl_blocks(args.pl_dir)
+    pl, city_name = load_pl_blocks(args.pl_dir)
     print(f"  {len(pl):,} block records, total {sum(v[0] for v in pl.values()):,}")
+    print(f"  {len(city_name):,} incorporated places")
 
     # (county FIPS, VTD code) -> the county-qualified precinct name used
     # everywhere else. Rebuilt from the same two sources as the precinct file
@@ -148,7 +159,7 @@ def main(argv=None):
         if hit is None:
             missing += 1
             continue
-        pop, fips, vtdcode = hit
+        pop, fips, vtdcode, placecode = hit
         parent = parent_name.get((fips, vtdcode))
         if parent is None or parent not in known:
             missing += 1
@@ -158,6 +169,10 @@ def main(argv=None):
         records.append({
             "geoid": geoid, "precinct": parent,
             "county": county_of_fips.get(fips, f"FIPS-{fips}"),
+            # Empty for the 19% of Iowans who live outside any incorporated
+            # place; those blocks are never held together as a city.
+            "city": "" if placecode in ("", NO_PLACE)
+                    else city_name.get(placecode, f"PLACE-{placecode}"),
             "population": pop,
             "x_utm": round(cx, 1), "y_utm": round(cy, 1),
             "area_km2": round(area, 4), "perim_km": round(perim, 4),
@@ -205,11 +220,12 @@ def main(argv=None):
     csv_path = os.path.join(out, "iowa_blocks.csv")
     with open(csv_path, "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["geoid", "precinct", "county", "population",
+        w.writerow(["geoid", "precinct", "county", "city", "population",
                     "x_utm", "y_utm", "area_km2", "perim_km"])
         for r in records:
-            w.writerow([r["geoid"], r["precinct"], r["county"], r["population"],
-                        r["x_utm"], r["y_utm"], r["area_km2"], r["perim_km"]])
+            w.writerow([r["geoid"], r["precinct"], r["county"], r["city"],
+                        r["population"], r["x_utm"], r["y_utm"],
+                        r["area_km2"], r["perim_km"]])
     print(f"wrote {csv_path} ({os.path.getsize(csv_path) / 1e6:.1f} MB)")
 
     adj_path = os.path.join(out, "iowa_blocks_adjacency.json")

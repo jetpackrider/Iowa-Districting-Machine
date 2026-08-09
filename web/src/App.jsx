@@ -28,6 +28,8 @@ const DEFAULTS = {
   diminishingReturns: false,
   blocks: false,
   precision: "precincts",
+  nested: true,
+  keepCitiesWhole: false,
 };
 
 export default function App() {

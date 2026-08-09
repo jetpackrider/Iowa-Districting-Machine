@@ -221,10 +221,14 @@ class Iowa:
         # no drawable geometry, so this is what lets it be rolled up to
         # something the map can show.
         self.parent = [] if unit == "blocks" else None
+        # Which incorporated city each unit sits in, empty outside one.
+        # §42.4(3) counts split cities alongside split counties.
+        self.city = []
         with open(csv_file) as fh:
             for row in csv.DictReader(fh):
                 self.names.append(row[name_col])
                 self.county.append(row.get("county", row[name_col]))
+                self.city.append(row.get("city", ""))
                 if self.parent is not None:
                     self.parent.append(row["precinct"])
                 self.pop.append(int(row["population"]))
@@ -298,6 +302,7 @@ class Iowa:
         sub.parent_index = members
         sub.names = [self.names[c] for c in members]
         sub.county = [self.county[c] for c in members]
+        sub.city = [self.city[c] for c in members]
         sub.parent = None if self.parent is None else [self.parent[c] for c in members]
         sub.pop = [self.pop[c] for c in members]
         sub.x = [self.x[c] for c in members]
@@ -319,6 +324,92 @@ class Iowa:
                     adj[i].append(j)
                     sub.blen[(i, j)] = sub.blen[(j, i)] = self.blen[(c, v)]
         sub.adj = [tuple(a) for a in adj]
+        return sub
+
+    def components(self, nodes):
+        """Connected components of `nodes` within this graph."""
+        S, seen, out = set(nodes), set(), []
+        for s in S:
+            if s in seen:
+                continue
+            comp, stack = [], [s]
+            seen.add(s)
+            while stack:
+                u = stack.pop()
+                comp.append(u)
+                for v in self.adj[u]:
+                    if v in S and v not in seen:
+                        seen.add(v)
+                        stack.append(v)
+            out.append(comp)
+        return out
+
+    def contract(self, groups):
+        """Merge each group into a single node; everything else stays itself.
+
+        This is how a city is kept whole: not by asking the search to prefer
+        it, but by removing the seam it would be cut along. A contracted graph
+        has no representation of half a city, so no cut can produce one.
+
+        Area adds and perimeter subtracts twice the borders that became
+        internal, which reproduces the dissolved shape exactly — the same
+        identity Plan uses to keep geometry without a geometry library.
+        Centroids are population-weighted so the sweep sees a city where its
+        people are.
+        """
+        gid = {}
+        for i, g in enumerate(groups):
+            for c in g:
+                gid[c] = i
+        nxt = len(groups)
+        for c in range(self.n):
+            if c not in gid:
+                gid[c] = nxt
+                nxt += 1
+        mem = [[] for _ in range(nxt)]
+        for c in range(self.n):
+            mem[gid[c]].append(c)
+
+        sub = object.__new__(Iowa)
+        sub.unit, sub.n = self.unit, nxt
+        sub.parent_index = mem
+        sub.pop = [sum(self.pop[c] for c in m) for m in mem]
+        sub.area = [sum(self.area[c] for c in m) for m in mem]
+        sub.names = [self.names[m[0]] if len(m) == 1
+                     else f"{self.city[m[0]] or self.county[m[0]]} +{len(m) - 1}"
+                     for m in mem]
+        sub.county = [self.county[m[0]] for m in mem]
+        sub.city = [self.city[m[0]] for m in mem]
+        sub.parent = None if self.parent is None else [self.parent[m[0]] for m in mem]
+
+        def centre(i, axis):
+            tot = sub.pop[i]
+            if tot:
+                return sum(axis[c] * self.pop[c] for c in mem[i]) / tot
+            return sum(axis[c] for c in mem[i]) / len(mem[i])
+        sub.x = [centre(i, self.x) for i in range(nxt)]
+        sub.y = [centre(i, self.y) for i in range(nxt)]
+
+        adj = [set() for _ in range(nxt)]
+        blen, internal = {}, [0.0] * nxt
+        for (u, v), km in self.blen.items():
+            if u >= v:
+                continue
+            gu, gv = gid[u], gid[v]
+            if gu == gv:
+                internal[gu] += km
+            else:
+                adj[gu].add(gv)
+                adj[gv].add(gu)
+                blen[(gu, gv)] = blen.get((gu, gv), 0.0) + km
+                blen[(gv, gu)] = blen[(gu, gv)]
+        sub.perim = [sum(self.perim[c] for c in mem[i]) - 2 * internal[i]
+                     for i in range(nxt)]
+        sub.adj = [tuple(sorted(a)) for a in adj]
+        sub.blen = blen
+        sub.total = sum(sub.pop)
+        sub.idx = {n: i for i, n in enumerate(sub.names)}
+        sub.state_perim = sum(sub.perim)
         return sub
 
     def connected(self, members):
@@ -1077,6 +1168,25 @@ def measure(ia: Iowa, plan: Plan, geo=None):
             seen.setdefault(ia.county[c], set()).add(plan.asg[c])
         st["county_splits"] = sum(1 for ds in seen.values() if len(ds) > 1)
         st["counties_total"] = len(seen)
+
+        # §42.4(3) counts divided cities on the same footing as counties. The
+        # pieces a city is actually cut into are worth reporting next to the
+        # fewest it could possibly be cut into, because for a city bigger than
+        # a district the second number is not zero and the difference is the
+        # only part the search is answerable for.
+        if any(ia.city):
+            cities = {}
+            for c in range(ia.n):
+                if ia.city[c]:
+                    cities.setdefault(ia.city[c], set()).add(plan.asg[c])
+            floor = minimum_city_pieces(ia, max(plan.dp))
+            st["city_splits"] = sum(1 for ds in cities.values() if len(ds) > 1)
+            st["cities_total"] = len(cities)
+            st["city_pieces"] = sum(len(ds) - 1 for ds in cities.values())
+            st["city_pieces_floor"] = sum(v - 1 for v in floor.values())
+            st["cities_over_floor"] = sorted(
+                name for name, ds in cities.items()
+                if len(ds) > floor.get(name, 1))
     return st
 
 
@@ -1472,7 +1582,102 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
 # district, so a 100-district map is the 50-district map with one more level
 # of recursion — which is how the state itself draws them.
 COUNTY_SPLIT_PENALTY = 6.0   # how much dearer an intra-county cut is
+CITY_SPLIT_PENALTY = 4.0     # and again inside a city, on top of that
+CITY_AWARE_SWEEP = True      # sweep whole cities; off only to measure its worth
+CITY_LOCK_SHARE = 0.35       # largest city, as a share of a district, worth locking
 BISECT_DRIFT = 0.5           # share of its band an interior region may use
+
+
+def city_groups(ia: Iowa, hi, cap=None, verbose=True):
+    """Sets of units that must not be separated, one per protected city.
+
+    §42.4(3): "The number of counties and cities divided among more than one
+    district shall be as small as possible." A city small enough to sit inside
+    one district has no excuse for being divided, so it becomes one node and
+    the search loses the ability to divide it.
+
+    A city's protected core is its largest connected run of units inside a
+    single county. That is the two exclusions: a city reaching across a county
+    line is already divided by a boundary nobody chose, and a detached exclave
+    cannot be held to the main body without breaking contiguity. Neither is a
+    split anyone did.
+
+    Enclaves go the other way. A pocket of unincorporated land ringed entirely
+    by one city is reachable only through that city, so contracting the city
+    without it would strand it — it could only ever join the surrounding
+    district, and if it did not, that district would be disconnected. Such
+    pockets are absorbed, which is why they are also counted in the city's
+    population when deciding whether it still fits inside a district.
+
+    Cities too big for one district are left free here; nothing can keep them
+    whole, and minimum_city_pieces reports what they cost.
+    """
+    if cap is None:
+        cap = hi
+    by_city = {}
+    for c in range(ia.n):
+        if ia.city[c]:
+            by_city.setdefault((ia.city[c], ia.county[c]), []).append(c)
+
+    groups, oversized, too_rigid = [], [], []
+    for (name, _county), nodes in by_city.items():
+        comps = sorted(ia.components(nodes),
+                       key=lambda g: -sum(ia.pop[c] for c in g))
+        core = comps[0]
+        pop = sum(ia.pop[c] for c in core)
+        if pop > hi:
+            oversized.append(name)
+        elif pop > cap:
+            # Lockable in principle, ruinous in practice. A locked city is one
+            # indivisible node, so the sweep can only stop on a multiple of
+            # it: overshoot by a city worth most of a district and the miss is
+            # tens of thousands against a window of a few hundred, with
+            # nothing left nearby fine enough to trade back. Locking every
+            # city, measured, finds no legal map at all. These stay free and
+            # are held together by the sweep order and the cut price instead.
+            too_rigid.append(name)
+        else:
+            groups.append(list(core))
+
+    in_group = {}
+    for i, g in enumerate(groups):
+        for c in g:
+            in_group[c] = i
+    free = [c for c in range(ia.n) if c not in in_group]
+    absorbed = 0
+    for comp in ia.components(free):
+        touching, escapes = set(), False
+        for c in comp:
+            for v in ia.adj[c]:
+                if v in in_group:
+                    touching.add(in_group[v])
+                elif v not in comp:
+                    escapes = True
+        if len(touching) == 1 and not escapes:
+            groups[touching.pop()].extend(comp)
+            absorbed += len(comp)
+
+    if verbose:
+        print(f"cities: {len(groups):,} locked whole, {len(too_rigid)} left free "
+              f"(too large to lock without stranding the population window), "
+              f"{len(oversized)} bigger than a district, "
+              f"{absorbed} enclave units absorbed")
+    return groups, sorted(set(oversized))
+
+
+def minimum_city_pieces(ia: Iowa, hi):
+    """The fewest pieces each oversized city can possibly be cut into.
+
+    A district holds at most `hi` people, so it can take at most `hi` of any
+    one city: a city of P people touches no fewer than ceil(P / hi) districts,
+    whatever the map. This is a property of arithmetic, not of the search, so
+    it is the floor to report an achieved count against.
+    """
+    pops = {}
+    for c in range(ia.n):
+        if ia.city[c]:
+            pops[ia.city[c]] = pops.get(ia.city[c], 0) + ia.pop[c]
+    return {name: math.ceil(p / hi) for name, p in pops.items() if p > hi}
 
 
 # --------------------------------------------------------------------------- #
@@ -1505,14 +1710,36 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
         # happens to land mid-county. §42.4(3) asks for whole counties as far
         # as equal population allows, and cutting purely on precinct geometry
         # splits far more of them than it needs to.
-        cx, cy = {}, {}
-        for c in range(sub.n):
-            key = sub.county[c]
-            cx.setdefault(key, []).append(sub.x[c])
-            cy.setdefault(key, []).append(sub.y[c])
-        cproj = {key: (sum(cx[key]) / len(cx[key]) * ux
-                       + sum(cy[key]) / len(cy[key]) * uy) for key in cx}
-        proj = [(cproj[sub.county[c]], sub.x[c] * ux + sub.y[c] * uy)
+        def group_projection(keys):
+            acc = {}
+            for c in range(sub.n):
+                if keys[c] is None:
+                    continue
+                a = acc.setdefault(keys[c], [0.0, 0.0, 0])
+                a[0] += sub.x[c]
+                a[1] += sub.y[c]
+                a[2] += 1
+            return {k: (a[0] / a[2]) * ux + (a[1] / a[2]) * uy
+                    for k, a in acc.items()}
+
+        counties = [sub.county[c] for c in range(sub.n)]
+        # A city is keyed within its county, so the part of a city across a
+        # county line is a separate body — the same exclusion city_groups
+        # makes, for the same reason.
+        cities = [f"{sub.county[c]}|{sub.city[c]}"
+                  if (CITY_AWARE_SWEEP and sub.city[c]) else None
+                  for c in range(sub.n)]
+        cproj = group_projection(counties)
+        yproj = group_projection(cities)
+        # Sort by county, then by city, then by the unit's own position. The
+        # sweep then takes whole counties, and whole cities inside them,
+        # reaching for individual units only where the population target lands
+        # mid-city. Units outside any city sort on their own position so
+        # unincorporated land stays where it is instead of being herded into
+        # one artificial block.
+        proj = [(cproj[counties[c]],
+                 yproj[cities[c]] if cities[c] else sub.x[c] * ux + sub.y[c] * uy,
+                 sub.x[c] * ux + sub.y[c] * uy)
                 for c in range(sub.n)]
 
         start = min(range(sub.n), key=lambda c: proj[c])
@@ -1680,9 +1907,13 @@ def _exact_two_way(sub: Iowa, win, seconds, workers, hint=None):
             w = sub.blen.get((u, v), 1.0) * 100
             # An edge inside a county costs more to cut than one between
             # counties, so the same objective that shortens the seam also
-            # steers it onto county lines wherever it has the choice.
+            # steers it onto county lines wherever it has the choice. Inside a
+            # city it costs more again: §42.4(3) counts both, and a city is
+            # small enough that avoiding it is usually free.
             if sub.county[u] == sub.county[v]:
                 w *= COUNTY_SPLIT_PENALTY
+            if sub.city[u] and sub.city[u] == sub.city[v]:
+                w *= CITY_SPLIT_PENALTY
             cut_terms.append(int(round(w)) * b)
     if cut_terms:
         m.Minimize(sum(cut_terms))
@@ -1702,6 +1933,200 @@ def _exact_two_way(sub: Iowa, win, seconds, workers, hint=None):
     if not out or not rest or not sub.connected(out) or not sub.connected(rest):
         return None
     return out
+
+
+def split_in_two(sub: Iowa, aim, win_a, win_b, rng, radius, deadline, workers,
+                 exact_max=600, want=4):
+    """Candidate cuts of `sub` into two parts, cheapest method first.
+
+    A swept cut that already lands in the window; failing that a swept cut
+    nudged into it by CP-SAT across a frozen seam; failing that an exact model
+    of the whole region. Cost climbs steeply along that path, so each stage
+    only runs when the one before it came up short. Returns a list, because a
+    cut can be legal here and still strand a child that cannot be cut at all.
+    """
+    cands = []
+    swept = _grow_part(sub, aim, rng, want=want)
+    for part, ppop in swept:
+        if win_a[0] <= ppop <= win_a[1]:
+            cands.append((part, ppop))
+    if len(cands) < 2:
+        budget = max(5.0, min(30.0, deadline - time.time()))
+        for part, _ in swept[:2]:
+            fixed = _refine_two_way(sub, part, (win_a, win_b), radius, budget, workers)
+            if fixed is not None:
+                cands.append((fixed, sum(sub.pop[c] for c in fixed)))
+    if not cands and sub.n <= exact_max:
+        budget = max(10.0, min(120.0, deadline - time.time()))
+        fixed = _exact_two_way(sub, (win_a, win_b), budget, workers,
+                               hint=swept[0][0] if swept else None)
+        if fixed is not None:
+            cands.append((fixed, sum(sub.pop[c] for c in fixed)))
+    return cands
+
+
+def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
+                 verbose=True):
+    """House districts two to a senate district, as art. III §35 requires.
+
+    Iowa does not draw its two legislative maps independently: the
+    constitution says each senatorial district is composed of two
+    representative districts, so the senate map is drawn first and each of its
+    districts is halved.
+
+    Plain bisection does not produce that by accident. Splitting kk into kk//2
+    and the rest sends odd regions down a 1+2 branch, which leaves a district
+    with no partner — at k=100 that happens 28 times. Nesting has to be built.
+
+    The senate pass runs against twice the house tolerance, which is exactly
+    the condition for a senate district to be halvable: population within
+    [2*lo, 2*hi] means both halves can land inside the house window.
+    """
+    if k % 2:
+        return None, {"failure": f"nested maps need an even district count, not {k}"}
+    k_sen = k // 2
+    ideal = ia.total / k
+    if mode == "range":
+        lo = int(math.floor(ideal - target / 2))
+        hi = int(math.ceil(ideal + target / 2))
+    else:
+        lo, hi = pop_window(ia, k, target, mode)
+
+    if verbose:
+        print(f"  senate pass: {k_sen} districts, population "
+              f"{2 * lo:,}-{2 * hi:,} each (twice the house window)")
+    sen_asg, sen_info = solve_by_bisection(
+        ia, k_sen, target * 2, mode, seed, seconds * 0.6, workers, radius,
+        verbose=False)
+    if sen_asg is None:
+        return None, {"failure": f"no senate map: {sen_info['failure']}",
+                      "stage": "senate"}
+
+    rng = random.Random(seed)
+    deadline = time.time() + seconds * 0.4
+    asg = [0] * ia.n
+    senate_of = [0] * ia.n
+    label = 0
+    for d in range(k_sen):
+        members = [c for c in range(ia.n) if sen_asg[c] == d]
+        sub = ia.subgraph(members)
+        pop = sub.total
+        # Both halves must sit in the house window, and they must sum to what
+        # this senate district holds.
+        win_a = (max(lo, pop - hi), min(hi, pop - lo))
+        win_b = (pop - win_a[1], pop - win_a[0])
+        if win_a[0] > win_a[1]:
+            return None, {
+                "failure": (f"senate district {d + 1} holds {pop:,} people, "
+                            f"which cannot be halved into two house districts "
+                            f"of {lo:,}-{hi:,}"),
+                "stage": "house"}
+        cands = split_in_two(sub, int(round(pop / 2)), win_a, win_b, rng,
+                             radius, deadline, workers)
+        if not cands:
+            return None, {
+                "failure": (f"could not halve senate district {d + 1} "
+                            f"({pop:,} people, {sub.n} units)"),
+                "stage": "house"}
+        part, _ = cands[0]
+        for c in range(sub.n):
+            asg[sub.parent_index[c]] = label + (0 if c in part else 1)
+            senate_of[sub.parent_index[c]] = d
+        label += 2
+
+    return asg, {"senate": sen_asg, "senate_of": senate_of, "k_senate": k_sen,
+                 "levels": sen_info.get("levels", []), "failure": None}
+
+
+def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
+                            workers=1, radius=2, nested=False, verbose=True):
+    """Draw the map with cities held whole, releasing as few as will work.
+
+    Each protected city becomes one node, so no cut can divide it. That is a
+    real constraint and it can be too strong: a locked city can be most of a
+    district, and a region built from a few such nodes may have no split that
+    lands in the population window at all. Measured at k=50 with every city
+    locked, the search fails.
+
+    So the ban is enforced, and relaxed only as far as it must be. Cities are
+    released largest first — the biggest are the ones that make a region
+    unsplittable — doubling the number released on each failure. §42.4(3) asks
+    for the number of divided cities to be as small as possible, not zero, and
+    this reports exactly which ones it had to give up and why.
+    """
+    ideal = ia.total / k
+    hi = (int(math.ceil(ideal + target / 2)) if mode == "range"
+          else pop_window(ia, k, target, mode)[1])
+    # Only lock cities up to this share of a district. Above it the node is
+    # too coarse to land the population window on; below it there is always
+    # unincorporated land or a smaller town nearby to absorb the remainder.
+    groups, oversized = city_groups(ia, hi, cap=CITY_LOCK_SHARE * ideal, verbose=verbose)
+    groups.sort(key=lambda g: -sum(ia.pop[c] for c in g))
+
+    solver = solve_nested if nested else solve_by_bisection
+    # The lock gets part of the budget, never all of it. Holding every city
+    # whole does not converge — measured at k=100, locking 1,087 cities and
+    # releasing the largest eight still found nothing in half an hour — and a
+    # run that returns no map at all is worse than one that returns a map with
+    # the fewest splits the cheap path can manage. The rest of the budget goes
+    # to that fallback, which always finishes.
+    lock_deadline = time.time() + seconds * 0.45
+    deadline = time.time() + seconds
+    released = 0
+    while True:
+        if time.time() > lock_deadline:
+            if verbose:
+                print("  holding every city whole did not converge; falling "
+                      "back to minimising splits")
+            asg, info = solver(ia, k, target, mode, seed,
+                               deadline - time.time(), workers, radius,
+                               verbose=False)
+            info = dict(info or {})
+            info["cities_locked"] = 0
+            info["cities_lock_failed"] = True
+            info["cities_released"] = []
+            info["cities_oversized"] = oversized
+            return asg, info
+        active = groups[released:]
+        # Always contract, even with nothing to merge: an empty group list
+        # gives every unit its own group, which is the identity and keeps
+        # parent_index available for the expansion below.
+        sub = ia.contract(active)
+        if verbose:
+            print(f"  {len(active):,} cities locked"
+                  + (f", {released} released" if released else "")
+                  + f" -> {sub.n:,} nodes")
+        asg_sub, info = solver(sub, k, target, mode, seed,
+                               lock_deadline - time.time(), workers, radius,
+                               verbose=False)
+        if asg_sub is not None:
+            asg = [0] * ia.n
+            for g in range(sub.n):
+                for c in sub.parent_index[g]:
+                    asg[c] = asg_sub[g]
+            info = dict(info or {})
+            if "senate_of" in info:
+                sen = [0] * ia.n
+                for g in range(sub.n):
+                    for c in sub.parent_index[g]:
+                        sen[c] = info["senate_of"][g]
+                info["senate_of"] = sen
+            info["cities_released"] = [_group_city(ia, g) for g in groups[:released]]
+            info["cities_locked"] = len(active)
+            info["cities_oversized"] = oversized
+            return asg, info
+        if released >= len(groups):
+            released = len(groups)
+            lock_deadline = 0     # nothing left to release; take the fallback
+            continue
+        released = min(len(groups), max(1, released * 2))
+        if verbose:
+            print(f"  no legal map; releasing the {released} largest "
+                  f"cit{'y' if released == 1 else 'ies'} and retrying")
+
+
+def _group_city(ia: Iowa, group):
+    return ia.city[group[0]] or ia.county[group[0]]
 
 
 def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
@@ -1777,29 +2202,8 @@ def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
                 f"inside {lo:,}-{hi:,} per district")
             return False
 
-        # Build a shortlist of cuts, cheapest method first: sweeps that already
-        # land in the window, then sweeps nudged into it by CP-SAT across a
-        # frozen seam, then an exact model of the whole region. Cost climbs
-        # steeply along that path, so each stage only runs if the one before
-        # it came up short.
-        cands = []
-        swept = _grow_part(sub, aim, rng)
-        for part, ppop in swept:
-            if win_a[0] <= ppop <= win_a[1]:
-                cands.append((part, ppop))
-        if len(cands) < 2:
-            budget = max(5.0, min(30.0, deadline - time.time()))
-            for part, _ in swept[:2]:
-                fixed = _refine_two_way(sub, part, (win_a, win_b), radius,
-                                        budget, workers)
-                if fixed is not None:
-                    cands.append((fixed, sum(sub.pop[c] for c in fixed)))
-        if not cands and sub.n <= exact_max:
-            budget = max(10.0, min(120.0, deadline - time.time()))
-            fixed = _exact_two_way(sub, (win_a, win_b), budget, workers,
-                                   hint=swept[0][0] if swept else None)
-            if fixed is not None:
-                cands.append((fixed, sum(sub.pop[c] for c in fixed)))
+        cands = split_in_two(sub, aim, win_a, win_b, rng, radius, deadline,
+                             workers, exact_max)
         if not cands:
             info["failure"] = (
                 f"could not cut a {pop:,}-person region into {ka}+{kb} "
@@ -1891,6 +2295,16 @@ def main(argv=None):
                          "method that works at legislative k: the flat search "
                          "stalls with a repair band it cannot close. Implied "
                          "by --unit precincts unless --flat is given")
+    ap.add_argument("--keep-cities-whole", action="store_true",
+                    help="do not divide a city that fits inside one district. "
+                         "§42.4(3) asks for as few divided cities as possible; "
+                         "this enforces it, releasing the largest cities only "
+                         "where no legal map exists otherwise. Needs --unit "
+                         "blocks, the only unit that knows city boundaries")
+    ap.add_argument("--nested", action="store_true",
+                    help="draw the senate map first and halve each of its "
+                         "districts, as Iowa Const. art. III §35 requires of "
+                         "state legislative maps. Needs an even k")
     ap.add_argument("--flat", action="store_true",
                     help="force the anneal+repair search even at precinct "
                          "scale, where it is not expected to find a legal map")
@@ -2000,11 +2414,32 @@ def main(argv=None):
             print(f"block memory: {len(blocks)} blocks from co-occurrence data "
                   f"(reducing seed from {ia.n} entities)")
 
+    if args.keep_cities_whole and not any(ia.city):
+        print("\nwarning: --keep-cities-whole needs city boundaries, which "
+              f"only --unit blocks carries. Ignoring it for {ia.unit}.\n")
+        args.keep_cities_whole = False
+
     if args.bisect:
-        print(f"\nrecursive bisection ({ia.n} {ia.unit} -> {k} districts)\n")
-        asg, bis_info = solve_by_bisection(
-            ia, k, args.max_deviation, args.deviation_mode, args.seed,
-            args.time_limit, workers=args.workers,
+        how = "recursive bisection"
+        if args.nested:
+            how += ", senate first (art. III §35)"
+        if args.keep_cities_whole:
+            how += ", cities held whole"
+        print(f"\n{how} ({ia.n:,} {ia.unit} -> {k} districts)\n")
+        if args.keep_cities_whole:
+            asg, bis_info = solve_protecting_cities(
+                ia, k, args.max_deviation, args.deviation_mode, args.seed,
+                args.time_limit, workers=args.workers,
+                radius=max(2, args.band_radius), nested=args.nested)
+        elif args.nested:
+            asg, bis_info = solve_nested(
+                ia, k, args.max_deviation, args.deviation_mode, args.seed,
+                args.time_limit, workers=args.workers,
+                radius=max(2, args.band_radius))
+        else:
+            asg, bis_info = solve_by_bisection(
+                ia, k, args.max_deviation, args.deviation_mode, args.seed,
+                args.time_limit, workers=args.workers,
             # Not --band-radius: that tunes the flat search's repair band,
             # where 1 is a sensible default over 99 counties. A seam between
             # two halves of the state needs at least a ring either side to
@@ -2013,12 +2448,27 @@ def main(argv=None):
             radius=max(2, args.band_radius))
         if asg is None:
             print(f"\nNO LEGAL MAP: {bis_info['failure']}\n")
-            print("At this k the precinct is the limit, not the search. A "
-                  "district holds only a few dozen precincts, so the halves "
-                  "have to land in a window narrower than one of them. Raise "
-                  "--max-deviation, or lower k.")
+            if ia.unit == "precincts":
+                print("At this k the precinct is the limit, not the search. A "
+                      "district holds only a few dozen precincts, so the "
+                      "halves have to land in a window narrower than one of "
+                      "them. Try --unit blocks, raise --max-deviation, or "
+                      "lower k.")
+            else:
+                print("Raise --max-deviation, or lower k.")
             return 2
         plan, tries = Plan(ia, asg, k), 1
+        if bis_info.get("cities_lock_failed"):
+            print("cities: could not hold them whole within the budget; "
+                  "minimised splits instead")
+        elif bis_info.get("cities_locked"):
+            rel = bis_info.get("cities_released") or []
+            print(f"cities: {bis_info['cities_locked']:,} held whole"
+                  + (f"; released to reach a legal map: {', '.join(rel)}"
+                     if rel else "; none had to be released"))
+        if bis_info.get("k_senate"):
+            print(f"nested: {bis_info['k_senate']} senate districts, "
+                  f"two house districts in each")
     elif args.ratchet:
         plan, ratchet_info = ratchet(
             ia, k, args.max_deviation, args.deviation_mode, args.shape_power,
@@ -2070,6 +2520,13 @@ def main(argv=None):
     else:
         print(f"county splits      {st['county_splits']} of "
               f"{st['counties_total']} [42.4(3) prefers whole counties]")
+        if "city_splits" in st:
+            floor = st["city_pieces_floor"]
+            print(f"city splits        {st['city_splits']} of "
+                  f"{st['cities_total']} [42.4(3) counts cities too]")
+            print(f"city cuts          {st['city_pieces']} "
+                  f"(arithmetic floor {floor}; a city bigger than a district "
+                  f"cannot be whole)")
     print(f"length-width       {st['lw_total_km']:,.1f} km cumulated "
           f"[42.4(4)(a), lower is better]")
     print(f"perimeter          {st['perimeter_km']:,.0f} km cumulated "

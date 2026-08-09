@@ -160,10 +160,16 @@ export function normalizeParams(raw = {}) {
       : k >= COUNTY_LIMIT + 1
         ? precision
         : "counties";
+  // Both are legislative-only. Cities are known to the block table alone, and
+  // nesting is a rule about the two legislative chambers, so neither is
+  // offered for a congressional map.
+  const legislative = unit !== "counties";
   return {
     k,
     unit,
     precision,
+    keepCitiesWhole: legislative && unit === "blocks" && raw.keepCitiesWhole === true,
+    nested: legislative && k % 2 === 0 && raw.nested === true,
     maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
     deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
     timeLimit: clamp(num(raw.timeLimit, 600), 5, 1800),
@@ -516,6 +522,8 @@ export class RunManager {
       "--outdir", dir,
     ];
     if (params.unit !== "counties") args.push("--unit", params.unit);
+    if (params.keepCitiesWhole) args.push("--keep-cities-whole");
+    if (params.nested) args.push("--nested");
     if (!params.countyLabels) args.push("--no-county-labels");
     // The ratchet tightens compactness around an existing whole-county plan.
     // Precinct runs go through bisection instead, which would ignore the flag

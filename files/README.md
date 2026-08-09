@@ -179,6 +179,77 @@ Block plans have no drawable geometry — 175,199 outlines — so a run also wri
 `plan_<tag>_precincts.csv`, rolling each precinct up to the district holding
 most of its people, for the map to display. The block CSV is the plan of record.
 
+### Nesting
+
+Iowa Const. art. III §35: each senate district is composed of two
+representative districts. `--nested` draws the senate map first and halves each
+of its districts, so the two chambers line up.
+
+Bisection does not give this away. Splitting *kk* into `kk//2` and the rest
+sends odd regions down a 1+2 branch, leaving a district with no partner — at
+k=100 that happens 28 times. The senate pass runs against twice the house
+tolerance, which is exactly the condition for a senate district to be halvable:
+population inside `[2*lo, 2*hi]` means both halves can land in the house window.
+
+Measured at k=100 on blocks: house range 68, senate range 42, every senate
+district holding exactly two house districts, none straddling, in 45 seconds.
+
+### Counties and cities
+
+§42.4(3): "The number of counties and cities divided among more than one
+district shall be as small as possible." Three mechanisms, in increasing order
+of strength and cost.
+
+**Sweep order** (always on). The growth sorts by county, then city, then the
+unit's own position, so it takes whole counties, and whole cities inside them,
+reaching for individual units only where the population target lands mid-city.
+Nearly free, and worth more than anything else here: county splits fell from 84
+to 33 at k=50, and city splits from 128 to 90 at k=100.
+
+**Cut price** (always on). The exact splitter's objective prices an edge inside
+a county above one between counties, and inside a city above that again, so the
+same term that shortens a seam also steers it onto political boundaries.
+
+**`--keep-cities-whole`** (opt-in, `--unit blocks` only). Each protected city
+becomes a single node, so no cut can divide it — the search does not prefer
+keeping the city whole, it loses the ability to split it. A city's protected
+core is its largest connected run of units inside one county: a city reaching
+across a county line is already divided by a boundary nobody chose, and a
+detached exclave cannot be held to the main body without breaking contiguity.
+Enclaves go the other way — a pocket of land ringed entirely by one city is
+reachable only through it, so it is absorbed and counted in the city's
+population, without which contracting the city would strand it.
+
+Only cities up to about a third of a district are locked. Above that the node
+is too coarse to land the window on: overshoot the sweep by a city worth most
+of a district and the miss is tens of thousands against a window of a few
+hundred, with nothing nearby fine enough to trade back. Locking *every* city,
+measured, finds no legal map at all — not at k=50, and not at k=100 after
+releasing the 32 largest. Cities above the cap stay free and rely on the sweep
+and the price. If even the capped lock fails, the run falls back to minimising
+splits rather than returning nothing.
+
+At k=100 on blocks, nested, 1,065 cities locked:
+
+| | cities split | city cuts |
+|---|---|---|
+| no city handling | 128 | 195 |
+| sweep order + price | 90 | 122 |
+| `--keep-cities-whole` | **66** | **103** |
+
+The floor is 31 cuts, not zero: a city larger than a district cannot fit in
+one, so it touches at least `ceil(P/hi)` of them whatever the map. Des Moines
+(214,133) must touch 4 districts at k=50 and 7 at k=100. That floor is
+arithmetic, and the difference between it and the achieved count is the only
+part the search is answerable for — both numbers are reported.
+
+**Counties get no equivalent ban, because it is infeasible.** 89 of 99 counties
+fit inside a k=50 district, but 12 exceed half of one; contracting every county
+that fits and solving finds no legal map at k=50 or at k=100. That is the
+whole-county packing problem returning — once the atomic units are ~60,000
+people and the window is a few hundred wide, nothing lands in it. Which is
+presumably why the statute says "as small as possible" rather than "never".
+
 ## Files
 
 - `iowa_redistrict.py` — the generator
