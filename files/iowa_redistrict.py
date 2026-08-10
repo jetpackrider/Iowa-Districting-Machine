@@ -1591,6 +1591,7 @@ CITY_LOCK_SHARE = 0.35       # largest city, as a share of a district, worth loc
 COUNTY_SPLIT_COST = 400
 CITY_SPLIT_COST = 250
 NEST_SENATE_TRIES = 6        # redraws of the senate map when one will not halve
+VISIBLE_BORDER_KM = 0.05     # shortest join that still reads as one shape
 BISECT_DRIFT = 0.5           # share of its band an interior region may use
 
 
@@ -1696,13 +1697,39 @@ def rollup_to_precincts(pia: Iowa, tally):
         if i is not None and v:
             asg[i] = max(v, key=v.get)
 
+    # Contiguity for the picture is stricter than contiguity for the law. Two
+    # precincts joined by a border a few metres long are legally connected and
+    # the solver is right to treat them so, but at any useful zoom that join is
+    # invisible and the district reads as two pieces with an island floating in
+    # a neighbour. Connectivity here therefore ignores borders shorter than
+    # VISIBLE_BORDER_KM, so such a piece gets folded into the district around
+    # it. This only moves colour inside precincts that are already split; the
+    # block plan and every legal test are untouched.
+    def visible_components(members):
+        S, seen, out = set(members), set(), []
+        for s in S:
+            if s in seen:
+                continue
+            comp, stack = [], [s]
+            seen.add(s)
+            while stack:
+                u = stack.pop()
+                comp.append(u)
+                for v in pia.adj[u]:
+                    if (v in S and v not in seen
+                            and pia.blen.get((u, v), 0.0) >= VISIBLE_BORDER_KM):
+                        seen.add(v)
+                        stack.append(v)
+            out.append(comp)
+        return out
+
     for _ in range(8):
         mem = {}
         for i, d in enumerate(asg):
             mem.setdefault(d, set()).add(i)
         changed = False
         for d, members in mem.items():
-            comps = pia.components(members)
+            comps = visible_components(members)
             if len(comps) <= 1:
                 continue
             comps.sort(key=lambda comp: -sum(pia.pop[c] for c in comp))

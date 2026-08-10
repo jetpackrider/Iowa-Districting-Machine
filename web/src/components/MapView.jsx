@@ -10,6 +10,9 @@ const PAD = 8;
 // square and the source data adds a little more, so a third of a unit is
 // comfortably over the worst of it and still under a pixel statewide.
 const GAP_COVER = 0.35;
+// County label size, in viewBox units at zoom 1. Divided by the zoom when
+// drawn, so it is the same size on screen however far in you go.
+const COUNTY_LABEL_PX = 7;
 
 // Bounding-box center: midpoint of the left/right extent and top/bottom
 // extent. Iowa counties are nearly square, so this puts the label where a
@@ -331,14 +334,24 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
                 strokeWidth={px(1.6)} strokeLinejoin="round"
                 pointerEvents="none" />
         ) : null}
-        <path className="district-outline" d={districtBorder} fill="none"
-              strokeWidth={px(precinct ? 2 : 2.4)}
-              strokeLinejoin="round" pointerEvents="none" />
+        {/* No district outline on a precinct map. It can only be drawn where
+            both sides of a segment agree about their shared vertices, and the
+            Census VTD data disagrees in about five thousand places, so it came
+            out as disconnected fragments strung along a boundary the colours
+            already show perfectly well. */}
+        {precinct ? null : (
+          <path className="district-outline" d={districtBorder} fill="none"
+                strokeWidth={px(2.4)} strokeLinejoin="round"
+                pointerEvents="none" />
+        )}
         {countyLabels ? (
           <g className="county-labels" pointerEvents="none">
             {geom.counties.map((c) => (
               <text key={c.name} x={c.cx} y={c.cy} textAnchor="middle"
-                    dominantBaseline="middle" style={{ fontSize: px(view ? 9 : 6.2) }}>
+                    // One fixed size on screen at every zoom. Dividing by the
+                    // zoom is what holds it there, since the number is in
+                    // viewBox units and the viewBox is what shrinks.
+                    dominantBaseline="middle" style={{ fontSize: px(COUNTY_LABEL_PX) }}>
                 {c.name}
               </text>
             ))}
