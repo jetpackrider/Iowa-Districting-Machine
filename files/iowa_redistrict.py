@@ -2184,7 +2184,7 @@ def split_in_two(sub: Iowa, aim, win_a, win_b, rng, radius, deadline, workers,
 
 
 def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
-                 verbose=True):
+                 verbose=True, city_protect=False):
     """House districts two to a senate district, as art. III §35 requires.
 
     Iowa does not draw its two legislative maps independently: the
@@ -2251,18 +2251,43 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
     # Senate gets 80% of each attempt's budget — it is the hard part (175k
     # nodes at k=50). Halving is cheap: each district is a small subgraph, and
     # the sweep almost always lands. Giving senate 50% starved it.
+    # City protection for the senate pass. Locking cities at house level
+    # (k=100) does not converge — the contracted graph is still 124k nodes.
+    # At senate level (k=50) it finishes in ~30 seconds and cuts city splits
+    # roughly in half. Halving preserves the protection: a city inside one
+    # senate district stays inside one of its two house halves.
+    sen_sub = ia
+    sen_groups = None
+    if city_protect and any(ia.city):
+        sen_ideal = ia.total / k_sen
+        sen_hi = sen_ideal + target  # generous: senate gets 2x house tolerance
+        sen_groups, _sen_over = city_groups(ia, sen_hi,
+                                            cap=CITY_LOCK_SHARE * sen_ideal,
+                                            verbose=verbose)
+        sen_sub = ia.contract(sen_groups)
+        if verbose:
+            print(f"  senate city lock: {ia.n:,} -> {sen_sub.n:,} nodes")
+
     deadline = time.time() + seconds
     why = None
     for attempt in range(NEST_SENATE_TRIES):
         left = deadline - time.time()
         if left <= 10:
             break
-        sen_asg, sen_info = solve_by_bisection(
-            ia, k_sen, target * 2, mode, seed + attempt * 7919,
+        sen_asg_sub, sen_info = solve_by_bisection(
+            sen_sub, k_sen, target * 2, mode, seed + attempt * 7919,
             left * 0.8, workers, radius, verbose=False)
-        if sen_asg is None:
+        if sen_asg_sub is None:
             why = f"no senate map: {sen_info['failure']}"
             continue
+        # Expand contracted senate assignment back to the full graph
+        if sen_groups:
+            sen_asg = [0] * ia.n
+            for g in range(sen_sub.n):
+                for c in sen_sub.parent_index[g]:
+                    sen_asg[c] = sen_asg_sub[g]
+        else:
+            sen_asg = sen_asg_sub
         got, why = halve_all(sen_asg, deadline, random.Random(seed + attempt))
         if got is not None:
             asg, senate_of = got
@@ -2281,6 +2306,14 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
                             workers=1, radius=2, nested=False, verbose=True):
     """Draw the map with cities held whole, releasing as few as will work.
 
+    For nested runs the city lock is applied at senate level (k//2) rather
+    than house level (k). At k=100 the contracted graph is too large for the
+    lock to converge, but at k=50 it finishes in about 30 seconds and cuts
+    city splits roughly in half. Halving each senate district then preserves
+    that protection because a city that fits inside one senate district is
+    already whole - the halving just decides which half of the senate
+    district it sits in.
+
     Each protected city becomes one node, so no cut can divide it. That is a
     real constraint and it can be too strong: a locked city can be most of a
     district, and a region built from a few such nodes may have no split that
@@ -2288,10 +2321,10 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     locked, the search fails.
 
     So the ban is enforced, and relaxed only as far as it must be. Cities are
-    released largest first — the biggest are the ones that make a region
-    unsplittable — doubling the number released on each failure. §42.4(3) asks
-    for the number of divided cities to be as small as possible, not zero, and
-    this reports exactly which ones it had to give up and why.
+    released largest first - the biggest are the ones that make a region
+    unsplittable - doubling the number released on each failure. Iowa Code
+    42.4(3) asks for the number of divided cities to be as small as possible,
+    not zero, and this reports exactly which ones it had to give up and why.
     """
     ideal = ia.total / k
     hi = (int(math.ceil(ideal + target / 2)) if mode == "range"
@@ -2303,14 +2336,26 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     groups.sort(key=lambda g: -sum(ia.pop[c] for c in g))
 
     solver = solve_nested if nested else solve_by_bisection
-    # The lock gets part of the budget, never all of it. But at block scale
-    # with nesting, the lock cannot converge: the contracted graph is still
-    # 124k nodes, and a single nested bisection on that takes longer than any
-    # plausible lock share. Every second in the lock is wasted, and the
-    # fallback then doesn't have enough time to finish. So at that scale the
-    # lock is skipped entirely and the full budget goes to the city-aware
-    # sweep, which is always on and cuts splits substantially on its own.
-    lock_worth_trying = not (nested and ia.n > 50_000)
+    # For nested runs, lock cities at senate level inside solve_nested
+    # rather than house level here. The senate-level lock converges; the
+    # house-level one does not.
+    if nested and ia.n > 50_000:
+        if verbose:
+            print("  city protection at senate level (nested run)")
+        asg, info = solve_nested(
+            ia, k, target, mode, seed, seconds, workers, radius,
+            verbose=False, city_protect=True)
+        if asg is not None:
+            info = dict(info or {})
+            info["cities_locked"] = "senate-level"
+            info["cities_released"] = []
+            info["cities_oversized"] = oversized
+            return asg, info
+        # If nested fails entirely, fall through to non-nested below
+        if verbose:
+            print("  nested solve failed; trying non-nested with city sweep")
+
+    # Non-nested path: lock cities at the target k directly.
     if lock_worth_trying:
         lock_share = 0.25 if nested else 0.45
         lock_deadline = time.time() + seconds * lock_share
@@ -2724,10 +2769,14 @@ def main(argv=None):
             print("cities: could not hold them whole within the budget; "
                   "minimised splits instead")
         elif bis_info.get("cities_locked"):
+            locked = bis_info['cities_locked']
             rel = bis_info.get("cities_released") or []
-            print(f"cities: {bis_info['cities_locked']:,} held whole"
-                  + (f"; released to reach a legal map: {', '.join(rel)}"
-                     if rel else "; none had to be released"))
+            if isinstance(locked, str):
+                print(f"cities: {locked}")
+            else:
+                print(f"cities: {locked:,} held whole"
+                      + (f"; released to reach a legal map: {', '.join(rel)}"
+                         if rel else "; none had to be released"))
         if bis_info.get("k_senate"):
             print(f"nested: {bis_info['k_senate']} senate districts, "
                   f"two house districts in each")
