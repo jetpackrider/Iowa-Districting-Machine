@@ -138,6 +138,25 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
     return geom.border((i, j) => assignment[src[i].name] !== assignment[src[j].name]);
   }, [geom, assignment, outlines]);
 
+  // One filled path per district, holding every one of its precincts as a
+  // subpath. Adjacent paths that share an edge still leave a hairline, because
+  // the rasteriser blends each side against the background on its own; inside
+  // one path there is nothing to blend against and the district comes out
+  // solid. Unassigned precincts are collected under their own key so they
+  // still draw.
+  const districtFills = useMemo(() => {
+    if (!geom || !assignment) return [];
+    const by = new Map();
+    for (const c of geom.shapes) {
+      const d = assignment[c.name];
+      const key = d === undefined ? 0 : d;
+      const hit = by.get(key);
+      if (hit) hit.path += c.d;
+      else by.set(key, { d: key, path: c.d, color: key ? districtColor(key) : "#e8e6e0" });
+    }
+    return [...by.values()].sort((a, b) => a.d - b.d);
+  }, [geom, assignment]);
+
   // District labels sit at the centroid of the district's member centroids.
   const labels = useMemo(() => {
     if (!geom || !assignment || !pops) return [];
@@ -278,35 +297,29 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
         onPointerUp={onUp}
         onPointerCancel={onUp}
       >
-        <g onMouseOver={onOver}>
-          {geom.shapes.map((c) => {
-            const d = districtOf(c.name);
-            const fill = d ? districtColor(d) : "#e8e6e0";
-            // Each precinct outlines itself in its own colour rather than in
-            // white. Neighbouring VTDs do not always carry identical vertices
-            // along a shared border in the source data, so hairline gaps
-            // survive any amount of snapping — and drawn in white they became
-            // a web of ragged rivers across a zoomed map, worse than the
-            // boundaries they were separating. Painted in the fill colour the
-            // same stroke closes them instead: each polygon grows by half a
-            // stroke, which covers the gap, and neighbours in one district
-            // merge seamlessly. The lines worth seeing — district and county —
-            // are drawn over the top.
-            return (
-              <path
-                key={c.name}
-                data-name={c.name}
-                d={c.d}
-                fill={fill}
-                stroke={precinct ? fill : "#ffffff"}
-                // In map units, not screen units: the gap being covered is a
-                // fixed distance on the ground, so a stroke that shrank with
-                // zoom would stop covering it exactly when it became visible.
-                strokeWidth={precinct ? GAP_COVER : px(0.9)}
-                className={hover === c.name ? "county is-hover" : "county"}
-              />
-            );
-          })}
+        {/* Fills are merged per district, one path each, rather than one path
+            per precinct. Two adjacent paths sharing an exact edge still leave
+            a hairline where the rasterizer blends each side against the
+            background separately, and thousands of those are the specks and
+            threads that show up inside a district when you zoom in. Subpaths
+            of a single path are rasterised together, so a district is one
+            region with nothing between its parts. It is also 10 paths to fill
+            instead of 2,536. */}
+        <g className="district-fills">
+          {districtFills.map((f) => (
+            <path key={f.d} d={f.path} fill={f.color} stroke={f.color}
+                  strokeWidth={GAP_COVER} strokeLinejoin="round" />
+          ))}
+        </g>
+        {/* Precincts stay as invisible paths so hover still names the one
+            under the cursor. pointerEvents="all" makes an unpainted path
+            hit-testable across its interior. */}
+        <g onMouseOver={onOver} className="precinct-hits">
+          {geom.shapes.map((c) => (
+            <path key={c.name} data-name={c.name} d={c.d} fill="none"
+                  pointerEvents="all"
+                  className={hover === c.name ? "county is-hover" : "county"} />
+          ))}
         </g>
         {/* County lines in yellow. On a precinct map the counties are the only
             landmark a reader has — the unit boundaries are too fine to place
