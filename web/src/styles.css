@@ -446,6 +446,14 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
    be read as a different kind of line — the palette is blues, greens, reds
    and pinks, and leaves this corner of the wheel free. Drawn as a dark
    casing under a bright core so it holds up over pale fills too. */
+/* District borders are dark in both themes. They used to inherit currentColor,
+   which is the text ink — near-black on the light theme and near-white on the
+   dark one, so on a dark background every district boundary drew as a white
+   line and read as a gap in the map. The fills are the same mid-tone palette
+   either way, so one dark stroke works for both. */
+.district-outline { stroke: #16150f; }
+.dark .district-outline { stroke: #0c0b08; }
+
 .county-outline { stroke: #d8a200; }
 .dark .county-outline { stroke: #ffc83d; }
 .county-edges { paint-order: stroke; }

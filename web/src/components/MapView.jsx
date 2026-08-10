@@ -319,7 +319,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
                 pointerEvents="none" />
         ) : null}
         <path className="district-outline" d={districtBorder} fill="none"
-              stroke="currentColor" strokeWidth={px(precinct ? 2 : 2.4)}
+              strokeWidth={px(precinct ? 2 : 2.4)}
               strokeLinejoin="round" pointerEvents="none" />
         {countyLabels ? (
           <g className="county-labels" pointerEvents="none">
