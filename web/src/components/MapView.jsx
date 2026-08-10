@@ -172,46 +172,47 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
   // still draw.
   const districtFills = useMemo(() => {
     if (!geom || !assignment) return [];
-    const { ringPath, ringShape, ringNbr, shapes } = geom;
+    const { shapes } = geom;
 
-    // A piece of the map whose district touches nothing around it reads as an
-    // island floating in a neighbour, whatever put it there — a precinct drawn
-    // as several disjoint pieces, or one joined to its district by a border too
-    // short to see. It is filled with the district that surrounds it instead.
-    //
-    // This is the picture only. The plan, the CSV and every population and
-    // compactness number are untouched: the piece still belongs to the district
-    // it was assigned to, and nothing here can change a deviation.
-    const ringDistrict = ringPath.map((_, i) => assignment[shapes[ringShape[i]].name]);
-    let recoloured = 0;
-    for (let i = 0; i < ringPath.length; i++) {
-      const mine = ringDistrict[i];
-      if (mine === undefined) continue;
-      const around = new Map();
-      for (const j of ringNbr[i]) {
-        const d = ringDistrict[j];
-        if (d !== undefined) around.set(d, (around.get(d) || 0) + 1);
+    // Detect precinct-level islands using the solver's adjacency graph rather
+    // than browser-side segment matching, which fails on ~16% of borders where
+    // the two sides disagree about their shared vertices. A precinct whose own
+    // district appears in none of its adjacency neighbours is stranded and gets
+    // the majority surrounding district's colour. Picture only — the plan is
+    // unchanged.
+    const adj = outlines?.adjacency;
+    let district = shapes.map((c) => assignment[c.name]);
+    if (adj?.length) {
+      const nbrs = shapes.map(() => []);
+      for (const [a, b] of adj) { nbrs[a]?.push(b); nbrs[b]?.push(a); }
+      let recoloured = true;
+      while (recoloured) {
+        recoloured = false;
+        for (let i = 0; i < shapes.length; i++) {
+          if (district[i] === undefined) continue;
+          const around = new Map();
+          for (const j of nbrs[i]) {
+            const d = district[j];
+            if (d !== undefined) around.set(d, (around.get(d) || 0) + 1);
+          }
+          if (!around.size || around.has(district[i])) continue;
+          let best = null;
+          for (const [d, n] of around) if (!best || n > best[1]) best = [d, n];
+          district[i] = best[0];
+          recoloured = true;
+        }
       }
-      if (!around.size || around.has(mine)) continue;
-      let best = null;
-      for (const [d, n] of around) if (!best || n > best[1]) best = [d, n];
-      ringDistrict[i] = best[0];
-      recoloured++;
-    }
-    if (recoloured) {
-      // eslint-disable-next-line no-console
-      console.debug(`map: ${recoloured} stranded piece(s) filled with the district around them`);
     }
 
     const by = new Map();
-    for (let i = 0; i < ringPath.length; i++) {
-      const key = ringDistrict[i] === undefined ? 0 : ringDistrict[i];
+    for (let i = 0; i < shapes.length; i++) {
+      const key = district[i] === undefined ? 0 : district[i];
       const hit = by.get(key);
-      if (hit) hit.path += ringPath[i];
-      else by.set(key, { d: key, path: ringPath[i], color: key ? districtColor(key) : "#e8e6e0" });
+      if (hit) hit.path += shapes[i].d;
+      else by.set(key, { d: key, path: shapes[i].d, color: key ? districtColor(key) : "#e8e6e0" });
     }
     return [...by.values()].sort((a, b) => a.d - b.d);
-  }, [geom, assignment]);
+  }, [geom, assignment, outlines]);
 
   // District labels sit at the centroid of the district's member centroids.
   const labels = useMemo(() => {

@@ -41,8 +41,22 @@ app.get("/api/outlines", (req, res) => {
         : `${name} missing — run: python files/export_geojson.py --datadir files`,
     });
   }
+  if (!precincts) {
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.sendFile(file);
+  }
+  // Precinct maps need the adjacency graph for island detection — a ring
+  // whose district touches nothing around it reads as an island. Segment
+  // matching in the browser fails on ~16% of borders where the two sides
+  // disagree about their vertices, so the solver's shapely-computed edges
+  // are shipped alongside the geometry.
+  const adjFile = path.join(REPO, "files", "iowa_precincts_adjacency.json");
+  let adjacency = null;
+  try { adjacency = JSON.parse(fs.readFileSync(adjFile, "utf8")); } catch {}
+  const blob = JSON.parse(fs.readFileSync(file, "utf8"));
+  blob.adjacency = adjacency;
   res.setHeader("Cache-Control", "public, max-age=86400");
-  res.sendFile(file);
+  res.json(blob);
 });
 
 app.get("/api/runs", (req, res) => {
