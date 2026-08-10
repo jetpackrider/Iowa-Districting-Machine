@@ -51,7 +51,11 @@ export default function App() {
   // current run or a legislative run sitting in history.
   const shownUnit = outlineUnitFor(record?.params?.unit || unitForK(params.k));
   const needed = useMemo(() => {
-    const s = new Set([shownUnit]);
+    // Counties are always wanted: they are 86 KB, and a precinct map draws
+    // county lines from the real county polygons rather than deriving them
+    // from precinct borders, which come out broken where neighbouring VTDs
+    // disagree about the vertices along a shared edge.
+    const s = new Set([shownUnit, "counties"]);
     for (const r of history) s.add(outlineUnitFor(r.params?.unit));
     return [...s];
   }, [shownUnit, history]);
@@ -245,6 +249,7 @@ export default function App() {
             seed={shown}
             countyLabels={params.countyLabels}
             outlines={outlines}
+            countyOutlines={outlinesByUnit.counties || null}
           />
           <Metrics seed={shown} />
           <RatchetPanel seed={shown} />

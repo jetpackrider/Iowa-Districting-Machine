@@ -6,6 +6,10 @@ import { int } from "../format.js";
 // scale — no projection library in the browser.
 const W = 1000;
 const PAD = 8;
+// One SVG unit is 534 m of Iowa. Snapping leaves borders out by up to a grid
+// square and the source data adds a little more, so a third of a unit is
+// comfortably over the worst of it and still under a pixel statewide.
+const GAP_COVER = 0.35;
 
 // Bounding-box center: midpoint of the left/right extent and top/bottom
 // extent. Iowa counties are nearly square, so this puts the label where a
@@ -24,7 +28,7 @@ function bboxCenter(rings) {
   return [(minx + maxx) / 2, (miny + maxy) / 2];
 }
 
-export default function MapView({ outlines, assignment, pops, countyLabels = true }) {
+export default function MapView({ outlines, countyOutlines, assignment, pops, countyLabels = true }) {
   const [hover, setHover] = useState(null);
   const [view, setView] = useState(null);   // null = whole state
   const wrapRef = useRef(null);
@@ -92,9 +96,14 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
     const border = (differs) => {
       let d = "";
       for (const [key, owners] of seg) {
-        // One owner means the state's own edge; two that disagree is a border.
-        if (owners.length === 2 && !differs(owners[0], owners[1])) continue;
-        if (owners.length > 2) continue;
+        // Exactly two owners that disagree. A segment with one owner is not
+        // necessarily the state's edge — neighbouring VTDs sometimes carry
+        // different vertices along a shared border, leaving thousands of
+        // unmatched segments inside the state. Drawing those scattered black
+        // dashes across the middle of districts, so the outer edge goes
+        // undrawn instead, where the colour already ends.
+        if (owners.length !== 2) continue;
+        if (!differs(owners[0], owners[1])) continue;
         const [a, b] = key.split(" ");
         const [x1, y1] = a.split(",").map(Number);
         const [x2, y2] = b.split(",").map(Number);
@@ -102,10 +111,25 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
       }
       return d;
     };
-    const src = outlines.shapes;
-    const countyBorder = border((i, j) => src[i].county !== src[j].county);
+    // County lines come from the county polygons themselves when they are
+    // available. Deriving them from precinct borders inherits every place the
+    // two sides disagree about their shared vertices, and the line comes out
+    // broken; the county file is 99 clean polygons that tile the state.
+    let countyBorder = "";
+    if (countyOutlines?.shapes?.length) {
+      for (const c of countyOutlines.shapes) {
+        for (const ring of c.rings) {
+          countyBorder += "M" + ring
+            .map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`)
+            .join("L") + "Z";
+        }
+      }
+    } else {
+      const src = outlines.shapes;
+      countyBorder = border((i, j) => src[i].county !== src[j].county);
+    }
     return { shapes, counties, height: h, seg, border, countyBorder };
-  }, [outlines]);
+  }, [outlines, countyOutlines]);
 
   // District borders change with the plan, so they are picked out separately.
   const districtBorder = useMemo(() => {
@@ -257,14 +281,28 @@ export default function MapView({ outlines, assignment, pops, countyLabels = tru
         <g onMouseOver={onOver}>
           {geom.shapes.map((c) => {
             const d = districtOf(c.name);
+            const fill = d ? districtColor(d) : "#e8e6e0";
+            // Each precinct outlines itself in its own colour rather than in
+            // white. Neighbouring VTDs do not always carry identical vertices
+            // along a shared border in the source data, so hairline gaps
+            // survive any amount of snapping — and drawn in white they became
+            // a web of ragged rivers across a zoomed map, worse than the
+            // boundaries they were separating. Painted in the fill colour the
+            // same stroke closes them instead: each polygon grows by half a
+            // stroke, which covers the gap, and neighbours in one district
+            // merge seamlessly. The lines worth seeing — district and county —
+            // are drawn over the top.
             return (
               <path
                 key={c.name}
                 data-name={c.name}
                 d={c.d}
-                fill={d ? districtColor(d) : "#e8e6e0"}
-                stroke="#ffffff"
-                strokeWidth={px(precinct ? 0.25 : 0.9)}
+                fill={fill}
+                stroke={precinct ? fill : "#ffffff"}
+                // In map units, not screen units: the gap being covered is a
+                // fixed distance on the ground, so a stroke that shrank with
+                // zoom would stop covering it exactly when it became visible.
+                strokeWidth={precinct ? GAP_COVER : px(0.9)}
                 className={hover === c.name ? "county is-hover" : "county"}
               />
             );

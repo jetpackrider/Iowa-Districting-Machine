@@ -6,7 +6,7 @@ import { duration } from "../format.js";
 // Outlines come from the app rather than being fetched here, because which
 // set is correct depends on the run: congressional maps are drawn on 99
 // counties, legislative maps on 2,536 precincts.
-export default function MapCard({ record, seed, countyLabels = true, outlines }) {
+export default function MapCard({ record, seed, countyLabels = true, outlines, countyOutlines }) {
   const [assignment, setAssignment] = useState(null);
   const [error, setError] = useState(null);
 
@@ -85,6 +85,7 @@ export default function MapCard({ record, seed, countyLabels = true, outlines })
       {ready ? (
         <MapView
           outlines={outlines}
+          countyOutlines={countyOutlines}
           assignment={assignment}
           pops={seed.metrics.pops}
           countyLabels={countyLabels}
