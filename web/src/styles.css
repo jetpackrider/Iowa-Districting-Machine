@@ -459,7 +459,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .county-edges { paint-order: stroke; }
 .county-edges path { stroke-opacity: 0.95; }
 
-.mapview svg { touch-action: none; }
+/* Dragging to pan is also a text drag as far as the browser is concerned, so
+   county names pick up a selection highlight and keep it. Nothing in the map
+   is meant to be selected. */
+.mapview svg { touch-action: none; user-select: none; -webkit-user-select: none; }
 .mapview svg.is-zoomed { cursor: grab; }
 .mapview svg.is-zoomed:active { cursor: grabbing; }
 
