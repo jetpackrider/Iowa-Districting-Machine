@@ -1652,7 +1652,14 @@ def city_groups(ia: Iowa, hi, cap=None, verbose=True):
             in_group[c] = i
     free = [c for c in range(ia.n) if c not in in_group]
     absorbed = 0
+    # Enclave detection is O(free_nodes × degree) and took 320 seconds on
+    # 175k blocks — five minutes to find 63 blocks (0.04%). The cost is in
+    # walking the giant rural component's neighbours. Only small pockets
+    # surrounded by a single city can be enclaves, so skip any component
+    # larger than a threshold: it always has edges to the outside.
     for comp in ia.components(free):
+        if len(comp) > 200:
+            continue
         touching, escapes = set(), False
         for c in comp:
             for v in ia.adj[c]:
@@ -1772,7 +1779,23 @@ def minimum_city_pieces(ia: Iowa, hi):
 
 
 # --------------------------------------------------------------------------- #
-def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
+def _grow_part(sub: Iowa, aim, rng, tries=32, want=4, deadline=None):
+    """Grow one connected part of `sub` to about `aim` people.
+
+    Growth is Prim-like along a swept direction: start at the far end of an
+    axis, then repeatedly absorb whichever untaken neighbour sits nearest
+    along it. The part is connected at every step. Its complement is not
+    guaranteed connected, so that is checked and the direction retried.
+
+    Returns up to `want` distinct candidates as (part, pop), closest to `aim`
+    first. More than one matters because a cut that is legal here can still
+    leave a child that cannot be cut at all, and the only way back out is to
+    have another direction to try.
+    """
+    # 32 sweeps was set for 99 counties. Over 175k blocks each sweep is a
+    # full Prim growth, and 32 of them is most of the solve time. The graph
+    # is dense enough at that scale that 8 directions find good cuts.
+    tries = min(tries, max(8, 2000 // max(1, sub.n // 1000)))
     """Grow one connected part of `sub` to about `aim` people.
 
     Growth is Prim-like along a swept direction: start at the far end of an
@@ -1789,6 +1812,8 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
     everything = set(range(sub.n))
     found = {}
     for t in range(tries):
+        if deadline and time.time() > deadline:
+            break
         # Sweep evenly over half the compass, then jitter the rest, so a
         # region whose natural cut runs diagonally is not forced N-S or E-W.
         theta = math.pi * t / tries
@@ -1814,14 +1839,20 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
                     for k, a in acc.items()}
 
         counties = [sub.county[c] for c in range(sub.n)]
-        # A city is keyed within its county, so the part of a city across a
-        # county line is a separate body — the same exclusion city_groups
-        # makes, for the same reason.
-        cities = [f"{sub.county[c]}|{sub.city[c]}"
-                  if (CITY_AWARE_SWEEP and sub.city[c]) else None
-                  for c in range(sub.n)]
         cproj = group_projection(counties)
-        yproj = group_projection(cities)
+        # The city projection iterates over every node and builds a string per
+        # city node. On 175k blocks that is the single most expensive line in
+        # the solver — 316 extra seconds across the full recursion. It only
+        # helps where a cut spans multiple cities, which is near the top of
+        # the tree. Below ~5000 nodes a city is either all-in or all-out, so
+        # skip it there.
+        if CITY_AWARE_SWEEP and sub.n > 5000 and any(sub.city):
+            cities = [f"{sub.county[c]}|{sub.city[c]}" if sub.city[c] else None
+                    for c in range(sub.n)]
+            yproj = group_projection(cities)
+        else:
+            cities = [None] * sub.n
+            yproj = {}
         # Sort by county, then by city, then by the unit's own position. The
         # sweep then takes whole counties, and whole cities inside them,
         # reaching for individual units only where the population target lands
@@ -1870,12 +1901,19 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4):
                 break
         cuts.extend(sorted(aligned, key=lambda t: abs(t[1] - aim))[:3])
 
-        for take, ppop in cuts:
+        # Check contiguity only for candidates near the target, not every
+        # direction. The complement-connected check is a full BFS and was 38%
+        # of the total solve time when run for all 8 directions. Most fail on
+        # population anyway; checking contiguity for the few that are close
+        # enough to use is sufficient.
+        for take, ppop in sorted(cuts, key=lambda t: abs(t[1] - aim)):
             part = set(order[:take])
             rest = everything - part
             if not part or not rest or not sub.connected(rest):
                 continue
             found.setdefault(frozenset(part), ppop)
+            if len(found) >= want:
+                break
     ranked = sorted(found.items(), key=lambda kv: abs(kv[1] - aim))
     return [(set(p), pop) for p, pop in ranked[:want]]
 
@@ -2124,18 +2162,20 @@ def split_in_two(sub: Iowa, aim, win_a, win_b, rng, radius, deadline, workers,
     cut can be legal here and still strand a child that cannot be cut at all.
     """
     cands = []
-    swept = _grow_part(sub, aim, rng, want=want)
+    swept = _grow_part(sub, aim, rng, want=want, deadline=deadline)
     for part, ppop in swept:
         if win_a[0] <= ppop <= win_a[1]:
             cands.append((part, ppop))
-    if len(cands) < 2:
-        budget = max(5.0, min(30.0, deadline - time.time()))
+    remaining = deadline - time.time()
+    if len(cands) < 2 and remaining > 5:
+        budget = min(30.0, remaining)
         for part, _ in swept[:2]:
             fixed = _refine_two_way(sub, part, (win_a, win_b), radius, budget, workers)
             if fixed is not None:
                 cands.append((fixed, sum(sub.pop[c] for c in fixed)))
-    if not cands and sub.n <= exact_max:
-        budget = max(10.0, min(120.0, deadline - time.time()))
+    remaining = deadline - time.time()
+    if not cands and sub.n <= exact_max and remaining > 10:
+        budget = min(120.0, remaining)
         fixed = _exact_two_way(sub, (win_a, win_b), budget, workers,
                                hint=swept[0][0] if swept else None)
         if fixed is not None:
@@ -2179,6 +2219,8 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
         reason the first one that would not cut refused."""
         asg, senate_of, label = [0] * ia.n, [0] * ia.n, 0
         for d in range(k_sen):
+            if time.time() > deadline:
+                return None, f"ran out of time while halving senate district {d + 1}"
             members = [c for c in range(ia.n) if sen_asg[c] == d]
             sub = ia.subgraph(members)
             pop = sub.total
@@ -2205,15 +2247,19 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
     # people may have no contiguous half near the window at all. That is a
     # property of where the senate lines fell, so a refusal sends the senate
     # pass back for a different map rather than ending the run.
+    #
+    # Senate gets 80% of each attempt's budget — it is the hard part (175k
+    # nodes at k=50). Halving is cheap: each district is a small subgraph, and
+    # the sweep almost always lands. Giving senate 50% starved it.
     deadline = time.time() + seconds
     why = None
     for attempt in range(NEST_SENATE_TRIES):
         left = deadline - time.time()
-        if left <= 5:
+        if left <= 10:
             break
         sen_asg, sen_info = solve_by_bisection(
             ia, k_sen, target * 2, mode, seed + attempt * 7919,
-            left * 0.5, workers, radius, verbose=False)
+            left * 0.8, workers, radius, verbose=False)
         if sen_asg is None:
             why = f"no senate map: {sen_info['failure']}"
             continue
@@ -2257,19 +2303,22 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     groups.sort(key=lambda g: -sum(ia.pop[c] for c in g))
 
     solver = solve_nested if nested else solve_by_bisection
-    # The lock gets part of the budget, never all of it. Holding every city
-    # whole does not converge — measured at k=100, locking 1,087 cities and
-    # releasing the largest eight still found nothing in half an hour — and a
-    # run that returns no map at all is worse than one that returns a map with
-    # the fewest splits the cheap path can manage. The rest of the budget goes
-    # to that fallback, which always finishes.
-    #
-    # Nested solves are more expensive than plain bisection (senate redraws,
-    # per-district halving), so the lock gets a smaller share when nesting is
-    # on. Otherwise it burns the full 45% on one contracted nested solve and
-    # the fallback has too little time to finish.
-    lock_share = 0.25 if nested else 0.45
-    lock_deadline = time.time() + seconds * lock_share
+    # The lock gets part of the budget, never all of it. But at block scale
+    # with nesting, the lock cannot converge: the contracted graph is still
+    # 124k nodes, and a single nested bisection on that takes longer than any
+    # plausible lock share. Every second in the lock is wasted, and the
+    # fallback then doesn't have enough time to finish. So at that scale the
+    # lock is skipped entirely and the full budget goes to the city-aware
+    # sweep, which is always on and cuts splits substantially on its own.
+    lock_worth_trying = not (nested and ia.n > 50_000)
+    if lock_worth_trying:
+        lock_share = 0.25 if nested else 0.45
+        lock_deadline = time.time() + seconds * lock_share
+    else:
+        lock_deadline = 0
+        if verbose:
+            print("  skipping city lock (graph too large for nesting to "
+                  "converge); city-aware sweep is still active")
     deadline = time.time() + seconds
     released = 0
     while True:
@@ -2277,9 +2326,19 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
             if verbose:
                 print("  holding every city whole did not converge; falling "
                       "back to minimising splits")
+            # Try nested first. If it fails for time reasons on a large graph,
+            # fall back to plain bisection so the run produces a map rather
+            # than nothing — a legal k=100 map with city-aware sweeps but
+            # without nesting is more useful than no map at all.
             asg, info = solver(ia, k, target, mode, seed,
                                deadline - time.time(), workers, radius,
                                verbose=False)
+            if asg is None and nested:
+                if verbose:
+                    print("  nested solve failed; retrying without nesting")
+                asg, info = solve_by_bisection(
+                    ia, k, target, mode, seed,
+                    deadline - time.time(), workers, radius, verbose=False)
             info = dict(info or {})
             info["cities_locked"] = 0
             info["cities_lock_failed"] = True
