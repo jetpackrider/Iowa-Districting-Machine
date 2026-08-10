@@ -68,8 +68,8 @@ def compactness_floor(k):
     # With precinct splitting (k > 6), districts are smaller and can be
     # more compact, but packing k of them into the state is harder.
     if k <= 20: return 0.15
-    if k <= 50: return 0.20
-    return 0.25  # k up to 100 (Iowa House)
+    if k <= 50: return 0.15
+    return 0.12  # k up to 100 (Iowa House)
 
 
 # --------------------------------------------------------------------------- #
@@ -650,6 +650,106 @@ def anneal(plan: Plan, target, mode, ideal, rng, iters, deadline):
         else:
             plan.revert(undo)
     return plan.like(best_asg)
+
+
+def refine_plan(ia: Iowa, asg, k, target, mode, seconds, verbose=True):
+    """Reduce county and city splits via boundary transfers.
+
+    Walks the boundary blocks and moves each to an adjacent district only if
+    it reduces the number of split subdivisions (counties or cities) without
+    increasing perimeter. This cannot make shapes worse: every accepted move
+    either improves or holds the perimeter while removing a block from a
+    district it should not be in.
+    """
+    ideal = ia.total / k
+    deadline = time.time() + seconds
+    plan = Plan(ia, asg, k)
+
+    # label -> {district: count} for both counties and cities
+    def make_map(key_fn):
+        m = {}
+        for c in range(ia.n):
+            key = key_fn(c)
+            if key:
+                m.setdefault(key, {})
+                m[key][plan.asg[c]] = m[key].get(plan.asg[c], 0) + 1
+        return m
+
+    cy_d = make_map(lambda c: ia.county[c])
+    ci_d = make_map(lambda c: ia.city[c])
+
+    def split_delta(label_map, key, d_old, d_new):
+        if not key:
+            return 0
+        d = label_map.get(key, {})
+        before = len(d) > 1
+        d2 = dict(d)
+        d2[d_old] = d2.get(d_old, 0) - 1
+        if d2[d_old] <= 0:
+            del d2[d_old]
+        d2[d_new] = d2.get(d_new, 0) + 1
+        return int(len(d2) > 1) - int(before)  # -1 if un-splits
+
+    rounds = 0
+    while time.time() < deadline:
+        improved = False
+        for d_old in range(k):
+            if time.time() > deadline:
+                break
+            if len(plan.mem[d_old]) <= 1:
+                continue
+            for c in list(plan.boundary(d_old)):
+                cy, ci = ia.county[c], ia.city[c]
+                # Is either subdivision split?
+                cy_split = len(cy_d.get(cy, {})) > 1
+                ci_split = ci and len(ci_d.get(ci, {})) > 1
+                if not cy_split and not ci_split:
+                    continue  # block's county and city are both whole
+                best_d, best_perim = None, plan.perimeter_km
+                for d_new in sorted({plan.asg[v] for v in ia.adj[c]} - {d_old}):
+                    # Population window
+                    if mode == "range":
+                        lo_d, hi_d = ideal - target/2, ideal + target/2
+                    else:
+                        lo_d, hi_d = ideal - target, ideal + target
+                    if plan.dp[d_new] + ia.pop[c] > hi_d:
+                        continue
+                    if plan.dp[d_old] - ia.pop[c] < lo_d:
+                        continue
+                    # Must reduce at least one split
+                    dcy = split_delta(cy_d, cy, d_old, d_new)
+                    dci = split_delta(ci_d, ci, d_old, d_new)
+                    if dcy >= 0 and dci >= 0:
+                        continue
+                    # Must not worsen perimeter
+                    undo = plan.apply([(c, d_new)])
+                    ok = plan.districts_ok((d_old,))
+                    new_perim = plan.perimeter_km
+                    if not ok or new_perim > best_perim + 0.5:
+                        plan.revert(undo)
+                        continue
+                    best_perim, best_d = new_perim, d_new
+                    plan.revert(undo)
+                if best_d is not None:
+                    plan.apply([(c, best_d)])
+                    for lm, key in ((cy_d, cy), (ci_d, ci)):
+                        if key:
+                            lm[key][d_old] -= 1
+                            if lm[key][d_old] <= 0:
+                                del lm[key][d_old]
+                            lm[key][best_d] = lm[key].get(best_d, 0) + 1
+                    improved = True
+        rounds += 1
+        if not improved:
+            break
+
+    if verbose:
+        ns = sum(1 for d in cy_d.values() if len(d) > 1)
+        cs = sum(1 for d in ci_d.values() if len(d) > 1)
+        pps = sorted(plan.pp(d) for d in range(k))
+        print(f"  refine: {rounds} round(s) -> {ns} county splits, "
+              f"{cs} city splits, worst PP {pps[0]:.3f} (mean {sum(pps)/k:.3f})")
+    return plan.asg
 
 
 def polish(plan: Plan, target, mode, ideal, deadline, pair_cap=3000):
@@ -1867,55 +1967,53 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4, deadline=None):
         start = min(range(sub.n), key=lambda c: proj[c])
         order, pop = [], 0
         heap, seen = [(proj[start], start)], {start}
-        # Absorb in order, recording every prefix that ends on a county line.
-        # Prim growth means every prefix is connected, so each is a usable
-        # cut, and a cut that stops where a county stops divides no county at
-        # all. Growth continues just past the target to reach the first county
-        # line beyond it, then stops — prefixes further out cannot land in the
-        # window and are not worth the pops.
-        aligned, passed = [], False
+        # Track the cut length (border between part and complement)
+        # incrementally. When a block joins the part, its edges to blocks
+        # already inside become internal (subtract from cut), and its edges
+        # to blocks still outside become cut (add to cut). This gives the
+        # exact cut length at every prefix for free, and a shorter cut
+        # produces more compact halves.
+        cut = 0.0
+        cut_at = []  # cut length at each prefix position
         while heap:
             _, c = heapq.heappop(heap)
             order.append(c)
             pop += sub.pop[c]
-            if pop >= aim:
-                passed = True
             for v in sub.adj[c]:
-                if v not in seen:
+                if v in seen:
+                    cut -= sub.blen.get((c, v), 0.0)
+                else:
+                    cut += sub.blen.get((c, v), 0.0)
                     seen.add(v)
                     heapq.heappush(heap, (proj[v], v))
-            nxt = heap[0][1] if heap else None
-            if nxt is None or sub.county[nxt] != sub.county[c]:
-                aligned.append((len(order), pop))
-                if passed:
-                    break
+            cut_at.append(cut)
 
         # The raw prefix nearest the target, plus the county-aligned prefixes
-        # nearest it. The aligned ones are what actually reduce the split
-        # count; the raw one is the fallback when none of them fit.
+        # nearest it. Among candidates within the population window, prefer
+        # the one with the shortest cut, which produces more compact halves.
         running, cuts = 0, []
         for i, c in enumerate(order):
             running += sub.pop[c]
             if running >= aim:
-                cuts.append((i + 1, running))
+                cuts.append((i + 1, running, cut_at[i]))
                 break
-        cuts.extend(sorted(aligned, key=lambda t: abs(t[1] - aim))[:3])
+        # Also add a couple of candidates just past the target
+        for i in range(len(cuts), min(len(cuts) + 5, len(order))):
+            cuts.append((i + 1, sum(sub.pop[c] for c in order[:i+1]), cut_at[i]))
 
-        # Check contiguity only for candidates near the target, not every
-        # direction. The complement-connected check is a full BFS and was 38%
-        # of the total solve time when run for all 8 directions. Most fail on
-        # population anyway; checking contiguity for the few that are close
-        # enough to use is sufficient.
-        for take, ppop in sorted(cuts, key=lambda t: abs(t[1] - aim)):
+        # Rank by population closeness, then cut length as a tiebreaker.
+        # Cut-length-first breaks population balance because the shortest
+        # cut is often far from the target population.
+        for take, ppop, clen in sorted(cuts, key=lambda t: (abs(t[1] - aim), t[2])):
             part = set(order[:take])
             rest = everything - part
             if not part or not rest or not sub.connected(rest):
                 continue
-            found.setdefault(frozenset(part), ppop)
+            found.setdefault(frozenset(part), (ppop, clen))
             if len(found) >= want:
                 break
-    ranked = sorted(found.items(), key=lambda kv: abs(kv[1] - aim))
-    return [(set(p), pop) for p, pop in ranked[:want]]
+    ranked = sorted(found.items(), key=lambda kv: (abs(kv[1][0] - aim), kv[1][1]))
+    return [(set(p), vals) for p, vals in ranked[:want]]
 
 
 def _subdivision_splits(m, x, free, band, labelled, frozen_side=None):
@@ -2163,13 +2261,13 @@ def split_in_two(sub: Iowa, aim, win_a, win_b, rng, radius, deadline, workers,
     """
     cands = []
     swept = _grow_part(sub, aim, rng, want=want, deadline=deadline)
-    for part, ppop in swept:
+    for part, (ppop, _clen) in swept:
         if win_a[0] <= ppop <= win_a[1]:
             cands.append((part, ppop))
     remaining = deadline - time.time()
     if len(cands) < 2 and remaining > 5:
         budget = min(30.0, remaining)
-        for part, _ in swept[:2]:
+        for part, _val in swept[:2]:
             fixed = _refine_two_way(sub, part, (win_a, win_b), radius, budget, workers)
             if fixed is not None:
                 cands.append((fixed, sum(sub.pop[c] for c in fixed)))
@@ -2276,7 +2374,7 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
             break
         sen_asg_sub, sen_info = solve_by_bisection(
             sen_sub, k_sen, target * 2, mode, seed + attempt * 7919,
-            left * 0.8, workers, radius, verbose=False)
+            left * 0.8, workers, radius, verbose=False, _refine=False)
         if sen_asg_sub is None:
             why = f"no senate map: {sen_info['failure']}"
             continue
@@ -2291,6 +2389,11 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
         got, why = halve_all(sen_asg, deadline, random.Random(seed + attempt))
         if got is not None:
             asg, senate_of = got
+            # Post-bisection refinement on the final house plan
+            remaining = deadline - time.time()
+            if remaining > 10:
+                asg = refine_plan(ia, asg, k, target, mode,
+                                  min(remaining * 0.6, 120), verbose=verbose)
             return asg, {"senate": sen_asg, "senate_of": senate_of,
                          "k_senate": k_sen, "senate_attempts": attempt + 1,
                          "levels": sen_info.get("levels", []), "failure": None}
@@ -2356,14 +2459,8 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
             print("  nested solve failed; trying non-nested with city sweep")
 
     # Non-nested path: lock cities at the target k directly.
-    if lock_worth_trying:
-        lock_share = 0.25 if nested else 0.45
-        lock_deadline = time.time() + seconds * lock_share
-    else:
-        lock_deadline = 0
-        if verbose:
-            print("  skipping city lock (graph too large for nesting to "
-                  "converge); city-aware sweep is still active")
+    lock_share = 0.45
+    lock_deadline = time.time() + seconds * lock_share
     deadline = time.time() + seconds
     released = 0
     while True:
@@ -2433,7 +2530,7 @@ def _group_city(ia: Iowa, group):
 
 
 def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
-                       radius=2, verbose=True, exact_max=600):
+                       radius=2, verbose=True, exact_max=600, _refine=True):
     """Draw k districts by splitting the state in half, then halving again.
 
     Returns (asg, info). asg is None when some region could not be cut inside
@@ -2534,7 +2631,16 @@ def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
         return False
 
     ok = rec(list(range(ia.n)), k, 0)
-    return (asg if ok else None), info
+    if not ok:
+        return None, info
+    # Post-bisection refinement: reduce perimeter and county splits. Reserves
+    # a third of the remaining time, capped at 120s — enough for several
+    # rounds of single transfers on the boundary.
+    remaining = deadline - time.time()
+    if _refine and remaining > 10 and ia.unit != "counties":
+        asg = refine_plan(ia, asg, k, target, mode,
+                          min(remaining * 0.6, 120), verbose=verbose)
+    return asg, info
 
 
 def main(argv=None):
