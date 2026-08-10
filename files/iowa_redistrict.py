@@ -2263,7 +2263,13 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     # run that returns no map at all is worse than one that returns a map with
     # the fewest splits the cheap path can manage. The rest of the budget goes
     # to that fallback, which always finishes.
-    lock_deadline = time.time() + seconds * 0.45
+    #
+    # Nested solves are more expensive than plain bisection (senate redraws,
+    # per-district halving), so the lock gets a smaller share when nesting is
+    # on. Otherwise it burns the full 45% on one contracted nested solve and
+    # the fallback has too little time to finish.
+    lock_share = 0.25 if nested else 0.45
+    lock_deadline = time.time() + seconds * lock_share
     deadline = time.time() + seconds
     released = 0
     while True:

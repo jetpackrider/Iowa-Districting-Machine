@@ -49,7 +49,12 @@ export default function MapCard({ record, seed, countyLabels = true, outlines, c
     );
   }
 
-  const ready = outlines && assignment && seed?.metrics;
+  const ready = outlines && assignment && seed?.metrics
+    // A block plan CSV has 175,199 block rows; parsed as a precinct assignment
+    // nothing matches and the map draws blank. Old runs that predate the
+    // rollup (mapCsv) only have the block CSV, so they cannot be drawn at
+    // precinct resolution.
+    && (!seed?.files?.mapCsv || Object.keys(assignment).length > 0);
 
   return (
     <section className="panel map-card">

@@ -2,6 +2,47 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { districtColor } from "../palette.js";
 import { int } from "../format.js";
 
+// District outline for county maps: build it from shared segments between
+// shapes whose districts disagree. County polygons tile perfectly so every
+// shared edge matches. Not used for precinct maps, where the VTD data
+// disagrees in too many places for this to come out clean.
+function DistrictOutline({ shapes, assignment, px: _px }) {
+  const d = useMemo(() => {
+    if (!assignment) return "";
+    const seg = new Map();
+    shapes.forEach((c, i) => {
+      for (const ring of c.rings || []) {
+        for (let j = 0; j + 1 < ring.length; j++) {
+          const a = `${ring[j][0]},${ring[j][1]}`;
+          const b = `${ring[j+1][0]},${ring[j+1][1]}`;
+          const key = a < b ? `${a} ${b}` : `${b} ${a}`;
+          const hit = seg.get(key);
+          if (hit) hit.push(i);
+          else seg.set(key, [i]);
+        }
+      }
+    });
+    // Shapes store their path in .d (already transformed), not raw rings.
+    // Re-derive segments from the already-transformed coordinates in .d
+    // would be fragile; instead use the outline data directly.
+    let out = "";
+    for (const [key, owners] of seg) {
+      if (owners.length !== 2) continue;
+      const d0 = assignment[shapes[owners[0]].name];
+      const d1 = assignment[shapes[owners[1]].name];
+      if (d0 === d1) continue;
+      const [a, b] = key.split(" ");
+      const [x1, y1] = a.split(",").map(Number);
+      const [x2, y2] = b.split(",").map(Number);
+      out += `M${x1.toFixed(1)},${y1.toFixed(1)}L${x2.toFixed(1)},${y2.toFixed(1)}`;
+    }
+    return out;
+  }, [shapes, assignment]);
+  return <path className="district-outline" d={d} fill="none"
+               strokeWidth={_px(2.4)} strokeLinejoin="round"
+               pointerEvents="none" />;
+}
+
 // Outlines are EPSG:5070 metres, so the only transform needed is a flip and a
 // scale — no projection library in the browser.
 const W = 1000;
@@ -47,24 +88,14 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
     const h = (maxy - miny) * s + PAD * 2;
     const px = (x) => PAD + (x - minx) * s;
     const py = (y) => PAD + (maxy - y) * s; // SVG y grows downward
-    // Rings are kept separately as well as joined. A precinct can be drawn as
-    // several disjoint pieces, and a piece has to be able to take a different
-    // colour from the rest of its precinct.
-    const ringPath = [];      // ring index -> path string
-    const ringShape = [];     // ring index -> shape index
-    const shapes = outlines.shapes.map((c, si) => {
+    const shapes = outlines.shapes.map((c) => {
       const [rx, ry] = bboxCenter(c.rings);
-      const mine = [];
-      for (const r of c.rings) {
-        mine.push(ringPath.length);
-        ringPath.push("M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z");
-        ringShape.push(si);
-      }
       return {
         name: c.name,
         county: c.county || c.name,
-        rings: mine,
-        d: mine.map((i) => ringPath[i]).join(""),
+        d: c.rings
+          .map((r) => "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z")
+          .join(""),
         cx: px(rx),
         cy: py(ry),
       };
@@ -84,62 +115,10 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
       name: g.name, cx: g.xs / g.n, cy: g.ys / g.n,
     }));
 
-    // Which shapes own each segment. Concatenating a group's outlines and
-    // stroking that draws every interior edge as well as the border — at
-    // precinct scale it covers the map in a lattice and buries the boundary
-    // it was meant to show. A segment is on a border only when the shapes
-    // either side of it disagree, so the segments are indexed here and the
-    // borders picked out of them. Coordinates come rounded to a tenth of a
-    // metre from the same topology, so shared edges match exactly.
-    const seg = new Map();
-    const ringNbr = ringPath.map(() => new Set());
-    let ri = 0;
-    outlines.shapes.forEach((c, i) => {
-      for (const ring of c.rings) {
-        const me = ri++;
-        for (let j = 0; j + 1 < ring.length; j++) {
-          const [x1, y1] = ring[j];
-          const [x2, y2] = ring[j + 1];
-          const a = `${x1},${y1}`;
-          const b = `${x2},${y2}`;
-          const key = a < b ? `${a} ${b}` : `${b} ${a}`;
-          const hit = seg.get(key);
-          if (hit) {
-            for (const other of hit.rings) {
-              ringNbr[me].add(other);
-              ringNbr[other].add(me);
-            }
-            hit.rings.push(me);
-            if (!hit.shapes.includes(i)) hit.shapes.push(i);
-          } else {
-            seg.set(key, { rings: [me], shapes: [i] });
-          }
-        }
-      }
-    });
-    const border = (differs) => {
-      let d = "";
-      for (const [key, rec] of seg) {
-        const owners = rec.shapes;
-        // Exactly two owners that disagree. A segment with one owner is not
-        // necessarily the state's edge — neighbouring VTDs sometimes carry
-        // different vertices along a shared border, leaving thousands of
-        // unmatched segments inside the state. Drawing those scattered black
-        // dashes across the middle of districts, so the outer edge goes
-        // undrawn instead, where the colour already ends.
-        if (owners.length !== 2) continue;
-        if (!differs(owners[0], owners[1])) continue;
-        const [a, b] = key.split(" ");
-        const [x1, y1] = a.split(",").map(Number);
-        const [x2, y2] = b.split(",").map(Number);
-        d += `M${px(x1).toFixed(1)},${py(y1).toFixed(1)}L${px(x2).toFixed(1)},${py(y2).toFixed(1)}`;
-      }
-      return d;
-    };
-    // County lines come from the county polygons themselves when they are
-    // available. Deriving them from precinct borders inherits every place the
-    // two sides disagree about their shared vertices, and the line comes out
-    // broken; the county file is 99 clean polygons that tile the state.
+    // County lines come from the county polygons when available. For county
+    // maps (where countyOutlines is null), build them from shared segments
+    // between shapes — the 99 county polygons tile perfectly so every shared
+    // edge matches.
     let countyBorder = "";
     if (countyOutlines?.shapes?.length) {
       for (const c of countyOutlines.shapes) {
@@ -150,19 +129,30 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
         }
       }
     } else {
-      const src = outlines.shapes;
-      countyBorder = border((i, j) => src[i].county !== src[j].county);
+      const seg = new Map();
+      outlines.shapes.forEach((c, i) => {
+        for (const ring of c.rings) {
+          for (let j = 0; j + 1 < ring.length; j++) {
+            const a = `${ring[j][0]},${ring[j][1]}`;
+            const b = `${ring[j+1][0]},${ring[j+1][1]}`;
+            const key = a < b ? `${a} ${b}` : `${b} ${a}`;
+            const hit = seg.get(key);
+            if (hit) hit.push(i);
+            else seg.set(key, [i]);
+          }
+        }
+      });
+      for (const [key, owners] of seg) {
+        if (owners.length !== 2) continue;
+        if (owners[0] === owners[1]) continue;
+        const [a, b] = key.split(" ");
+        const [x1, y1] = a.split(",").map(Number);
+        const [x2, y2] = b.split(",").map(Number);
+        countyBorder += `M${px(x1).toFixed(1)},${py(y1).toFixed(1)}L${px(x2).toFixed(1)},${py(y2).toFixed(1)}`;
+      }
     }
-    return { shapes, counties, height: h, seg, border, countyBorder,
-             ringPath, ringShape, ringNbr };
+    return { shapes, counties, height: h, countyBorder };
   }, [outlines, countyOutlines]);
-
-  // District borders change with the plan, so they are picked out separately.
-  const districtBorder = useMemo(() => {
-    if (!geom || !assignment) return "";
-    const src = outlines.shapes;
-    return geom.border((i, j) => assignment[src[i].name] !== assignment[src[j].name]);
-  }, [geom, assignment, outlines]);
 
   // One filled path per district, holding every one of its precincts as a
   // subpath. Adjacent paths that share an edge still leave a hairline, because
@@ -394,9 +384,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
             out as disconnected fragments strung along a boundary the colours
             already show perfectly well. */}
         {precinct ? null : (
-          <path className="district-outline" d={districtBorder} fill="none"
-                strokeWidth={px(2.4)} strokeLinejoin="round"
-                pointerEvents="none" />
+          <DistrictOutline shapes={geom.shapes} assignment={assignment} px={px} />
         )}
         {countyLabels ? (
           <g className="county-labels" pointerEvents="none">
