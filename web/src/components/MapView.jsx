@@ -47,14 +47,24 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
     const h = (maxy - miny) * s + PAD * 2;
     const px = (x) => PAD + (x - minx) * s;
     const py = (y) => PAD + (maxy - y) * s; // SVG y grows downward
-    const shapes = outlines.shapes.map((c) => {
+    // Rings are kept separately as well as joined. A precinct can be drawn as
+    // several disjoint pieces, and a piece has to be able to take a different
+    // colour from the rest of its precinct.
+    const ringPath = [];      // ring index -> path string
+    const ringShape = [];     // ring index -> shape index
+    const shapes = outlines.shapes.map((c, si) => {
       const [rx, ry] = bboxCenter(c.rings);
+      const mine = [];
+      for (const r of c.rings) {
+        mine.push(ringPath.length);
+        ringPath.push("M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z");
+        ringShape.push(si);
+      }
       return {
         name: c.name,
         county: c.county || c.name,
-        d: c.rings
-          .map((r) => "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z")
-          .join(""),
+        rings: mine,
+        d: mine.map((i) => ringPath[i]).join(""),
         cx: px(rx),
         cy: py(ry),
       };
@@ -82,8 +92,11 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
     // borders picked out of them. Coordinates come rounded to a tenth of a
     // metre from the same topology, so shared edges match exactly.
     const seg = new Map();
+    const ringNbr = ringPath.map(() => new Set());
+    let ri = 0;
     outlines.shapes.forEach((c, i) => {
       for (const ring of c.rings) {
+        const me = ri++;
         for (let j = 0; j + 1 < ring.length; j++) {
           const [x1, y1] = ring[j];
           const [x2, y2] = ring[j + 1];
@@ -91,14 +104,23 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
           const b = `${x2},${y2}`;
           const key = a < b ? `${a} ${b}` : `${b} ${a}`;
           const hit = seg.get(key);
-          if (hit) hit.push(i);
-          else seg.set(key, [i]);
+          if (hit) {
+            for (const other of hit.rings) {
+              ringNbr[me].add(other);
+              ringNbr[other].add(me);
+            }
+            hit.rings.push(me);
+            if (!hit.shapes.includes(i)) hit.shapes.push(i);
+          } else {
+            seg.set(key, { rings: [me], shapes: [i] });
+          }
         }
       }
     });
     const border = (differs) => {
       let d = "";
-      for (const [key, owners] of seg) {
+      for (const [key, rec] of seg) {
+        const owners = rec.shapes;
         // Exactly two owners that disagree. A segment with one owner is not
         // necessarily the state's edge — neighbouring VTDs sometimes carry
         // different vertices along a shared border, leaving thousands of
@@ -131,7 +153,8 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
       const src = outlines.shapes;
       countyBorder = border((i, j) => src[i].county !== src[j].county);
     }
-    return { shapes, counties, height: h, seg, border, countyBorder };
+    return { shapes, counties, height: h, seg, border, countyBorder,
+             ringPath, ringShape, ringNbr };
   }, [outlines, countyOutlines]);
 
   // District borders change with the plan, so they are picked out separately.
@@ -149,13 +172,43 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
   // still draw.
   const districtFills = useMemo(() => {
     if (!geom || !assignment) return [];
+    const { ringPath, ringShape, ringNbr, shapes } = geom;
+
+    // A piece of the map whose district touches nothing around it reads as an
+    // island floating in a neighbour, whatever put it there — a precinct drawn
+    // as several disjoint pieces, or one joined to its district by a border too
+    // short to see. It is filled with the district that surrounds it instead.
+    //
+    // This is the picture only. The plan, the CSV and every population and
+    // compactness number are untouched: the piece still belongs to the district
+    // it was assigned to, and nothing here can change a deviation.
+    const ringDistrict = ringPath.map((_, i) => assignment[shapes[ringShape[i]].name]);
+    let recoloured = 0;
+    for (let i = 0; i < ringPath.length; i++) {
+      const mine = ringDistrict[i];
+      if (mine === undefined) continue;
+      const around = new Map();
+      for (const j of ringNbr[i]) {
+        const d = ringDistrict[j];
+        if (d !== undefined) around.set(d, (around.get(d) || 0) + 1);
+      }
+      if (!around.size || around.has(mine)) continue;
+      let best = null;
+      for (const [d, n] of around) if (!best || n > best[1]) best = [d, n];
+      ringDistrict[i] = best[0];
+      recoloured++;
+    }
+    if (recoloured) {
+      // eslint-disable-next-line no-console
+      console.debug(`map: ${recoloured} stranded piece(s) filled with the district around them`);
+    }
+
     const by = new Map();
-    for (const c of geom.shapes) {
-      const d = assignment[c.name];
-      const key = d === undefined ? 0 : d;
+    for (let i = 0; i < ringPath.length; i++) {
+      const key = ringDistrict[i] === undefined ? 0 : ringDistrict[i];
       const hit = by.get(key);
-      if (hit) hit.path += c.d;
-      else by.set(key, { d: key, path: c.d, color: key ? districtColor(key) : "#e8e6e0" });
+      if (hit) hit.path += ringPath[i];
+      else by.set(key, { d: key, path: ringPath[i], color: key ? districtColor(key) : "#e8e6e0" });
     }
     return [...by.values()].sort((a, b) => a.d - b.d);
   }, [geom, assignment]);
