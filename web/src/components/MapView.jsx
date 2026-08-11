@@ -393,7 +393,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
                     // One fixed size on screen at every zoom. Dividing by the
                     // zoom is what holds it there, since the number is in
                     // viewBox units and the viewBox is what shrinks.
-                    dominantBaseline="middle" style={{ fontSize: px(COUNTY_LABEL_PX) }}>
+                    dominantBaseline="middle" style={{ fontSize: COUNTY_LABEL_PX }}>
                 {c.name}
               </text>
             ))}
@@ -404,12 +404,12 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
         <g className={`district-labels${districts.length > 20 ? " is-dense" : ""}`} pointerEvents="none">
           {labels.map((l) =>
             districts.length > 20 ? (
-              <g key={l.d} transform={`translate(${l.x},${l.y}) scale(${1 / z})`}>
+              <g key={l.d} transform={`translate(${l.x},${l.y})`}>
                 <circle r="9" />
                 <text y="3" textAnchor="middle" className="dl-num">{l.d}</text>
               </g>
             ) : (
-              <g key={l.d} transform={`translate(${l.x},${l.y}) scale(${1 / z})`}>
+              <g key={l.d} transform={`translate(${l.x},${l.y})`}>
                 <rect x="-38" y="-19" width="76" height="38" rx="6" />
                 <text y="-4" textAnchor="middle" className="dl-num">{l.d}</text>
                 <text y="11" textAnchor="middle" className="dl-pop">{int(l.pop)}</text>

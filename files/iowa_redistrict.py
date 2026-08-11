@@ -652,14 +652,159 @@ def anneal(plan: Plan, target, mode, ideal, rng, iters, deadline):
     return plan.like(best_asg)
 
 
-def refine_plan(ia: Iowa, asg, k, target, mode, seconds, verbose=True):
-    """Reduce county and city splits via boundary transfers.
+def consolidate_counties(ia: Iowa, asg, k, target, mode, verbose=True):
+    """Move entire county fragments to reduce splits.
 
-    Walks the boundary blocks and moves each to an adjacent district only if
-    it reduces the number of split subdivisions (counties or cities) without
-    increasing perimeter. This cannot make shapes worse: every accepted move
-    either improves or holds the perimeter while removing a block from a
-    district it should not be in.
+    Single-block moves (refine_plan) cannot un-split a county because a block
+    is ~18 people — far too small to matter when a county holds thousands in
+    each of two districts. This pass moves ALL of a county's blocks in a
+    minority district at once, which actually removes the split.
+
+    The user's strategy: a district smaller than a county should sit entirely
+    inside it, and a county that must be split should share that split with a
+    district that doesn't split anything else. Moving minority fragments to
+    the majority district achieves the first, and clearing a district out of
+    a county it barely touches achieves the second.
+    """
+    ideal = ia.total / k
+    if mode == "range":
+        lo, hi = ideal - target / 2, ideal + target / 2
+    else:
+        lo, hi = ideal - target, ideal + target
+
+    # county -> {district: [block indices]}
+    cy_d = {}
+    for c in range(ia.n):
+        cy_d.setdefault(ia.county[c], {}).setdefault(asg[c], []).append(c)
+
+    moved = 0
+    for cy, dists in cy_d.items():
+        if len(dists) <= 1:
+            continue  # not split
+        # Majority district has the most blocks (by population)
+        maj = max(dists, key=lambda d: sum(ia.pop[c] for c in dists[d]))
+        for d, blocks in list(dists.items()):
+            if d == maj:
+                continue
+            frag_pop = sum(ia.pop[c] for c in blocks)
+            # Would adding this fragment overflow the majority district?
+            if sum(ia.pop[c] for c in (asg[i] == maj for i in range(ia.n))) + frag_pop > hi:
+                continue
+            # Would removing it empty the minority district?
+            remaining = sum(1 for c in range(ia.n) if asg[c] == d) - len(blocks)
+            if remaining < 1:
+                continue
+            # Would the minority district stay connected?
+            survivors = set(c for c in range(ia.n) if asg[c] == d) - set(blocks)
+            if not ia.connected(survivors):
+                continue
+            # Would the majority district stay connected with the new blocks?
+            maj_members = set(c for c in range(ia.n) if asg[c] == maj) | set(blocks)
+            if not ia.connected(maj_members):
+                continue
+            # Population check after move
+            new_maj = sum(ia.pop[c] for c in maj_members)
+            new_min = sum(ia.pop[c] for c in survivors)
+            if new_maj > hi or new_min < lo:
+                continue
+            # Move
+            for c in blocks:
+                asg[c] = maj
+            moved += len(blocks)
+            del dists[d]
+
+    # Also try the reverse: if the majority has only slightly more than the
+    # minority, moving the majority's blocks to the minority might be better
+    # (fewer blocks moved = less disruption). Already covered by the above
+    # since we iterate all minority districts.
+
+    if verbose and moved:
+        ns = sum(1 for d in cy_d.values() if len(d) > 1)
+        print(f"  consolidate: moved {moved:,} blocks, {ns} counties still split")
+
+    # County swap pass: if two districts each have fragments in the other's
+    # majority county, swapping those fragments can un-split both counties
+    # with a net population change of only the difference — small enough to
+    # stay in the window where absorption was not.
+    improved = True
+    while improved:
+        improved = False
+        cy_d2 = {}
+        for c in range(ia.n):
+            cy_d2.setdefault(ia.county[c], {}).setdefault(asg[c], []).append(c)
+        for cy_a, dists_a in cy_d2.items():
+            if len(dists_a) <= 1:
+                continue
+            maj_a = max(dists_a, key=lambda d: sum(ia.pop[c] for c in dists_a[d]))
+            for d_min, frag_a in dists_a.items():
+                if d_min == maj_a:
+                    continue
+                # d_min holds frag_a blocks of cy_a. Does d_min have a
+                # majority county that maj_a also has a fragment of?
+                cy_d3 = {}
+                for c in range(ia.n):
+                    if asg[c] == d_min:
+                        cy_d3.setdefault(ia.county[c], []).append(c)
+                for cy_b, frag_b_all in cy_d3.items():
+                    if cy_b == cy_a:
+                        continue
+                    # Does maj_a have blocks in cy_b?
+                    maj_in_b = [c for c in range(ia.n)
+                                if asg[c] == maj_a and ia.county[c] == cy_b]
+                    if not maj_in_b:
+                        continue
+                    # Would swapping frag_a (in d_min) with maj_in_b (in maj_a)
+                    # un-split either county?
+                    pop_a = sum(ia.pop[c] for c in frag_a)   # d_min -> maj_a
+                    pop_b = sum(ia.pop[c] for c in maj_in_b)  # maj_a -> d_min
+                    new_dmin = sum(ia.pop[c] for c in range(ia.n)
+                                   if asg[c] == d_min) - pop_a + pop_b
+                    new_maj = sum(ia.pop[c] for c in range(ia.n)
+                                  if asg[c] == maj_a) - pop_b + pop_a
+                    if new_dmin > hi or new_dmin < lo:
+                        continue
+                    if new_maj > hi or new_maj < lo:
+                        continue
+                    # Contiguity check
+                    dmin_survive = (set(c for c in range(ia.n) if asg[c] == d_min)
+                                    - set(frag_a)) | set(maj_in_b)
+                    maj_survive = (set(c for c in range(ia.n) if asg[c] == maj_a)
+                                   - set(maj_in_b)) | set(frag_a)
+                    if not ia.connected(dmin_survive) or not ia.connected(maj_survive):
+                        continue
+                    # Do the swap
+                    for c in frag_a:
+                        asg[c] = maj_a
+                    for c in maj_in_b:
+                        asg[c] = d_min
+                    moved += len(frag_a) + len(maj_in_b)
+                    improved = True
+                    break
+                if improved:
+                    break
+            if improved:
+                break
+
+    if verbose and moved:
+        ns = sum(1 for c in range(ia.n)
+                 if len({asg[i] for i in range(ia.n) if ia.county[i] == ia.county[c]}) > 1)
+        # recount properly
+        seen = {}
+        for c in range(ia.n):
+            seen.setdefault(ia.county[c], set()).add(asg[c])
+        ns = sum(1 for s in seen.values() if len(s) > 1)
+        print(f"  consolidate+swap: moved {moved:,} blocks, "
+              f"{ns} counties still split")
+    return asg
+
+
+def refine_plan(ia: Iowa, asg, k, target, mode, seconds, verbose=True):
+    """Single-block polish: reduce city splits at the margins.
+
+    After consolidate_counties handles the large county fragments, this pass
+    cleans up city boundaries where a single block or two sits on the wrong
+    side. Only accepts moves that reduce city splits without worsening
+    perimeter.
     """
     ideal = ia.total / k
     deadline = time.time() + seconds
@@ -2392,6 +2537,7 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
             # Post-bisection refinement on the final house plan
             remaining = deadline - time.time()
             if remaining > 10:
+                asg = consolidate_counties(ia, asg, k, target, mode, verbose=verbose)
                 asg = refine_plan(ia, asg, k, target, mode,
                                   min(remaining * 0.6, 120), verbose=verbose)
             return asg, {"senate": sen_asg, "senate_of": senate_of,
@@ -2638,6 +2784,7 @@ def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
     # rounds of single transfers on the boundary.
     remaining = deadline - time.time()
     if _refine and remaining > 10 and ia.unit != "counties":
+        asg = consolidate_counties(ia, asg, k, target, mode, verbose=verbose)
         asg = refine_plan(ia, asg, k, target, mode,
                           min(remaining * 0.6, 120), verbose=verbose)
     return asg, info
