@@ -2796,44 +2796,89 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
                     used.add(best)
                     avail.discard(best)
                 else:
-                    # Whole county overshoots — absorb PARTIAL blocks from it
-                    need = ideal - pop
-                    unassigned_in_best = [c for c in county_blocks[best]
-                                          if assigned[c] == -1]
-                    if unassigned_in_best:
-                        partial = _grow_blocks(ia, unassigned_in_best,
-                                               need, rng)
-                        for c in partial:
-                            assigned[c] = next_d
-                            members.append(c)
-                        pop += sum(ia.pop[c] for c in partial)
+                    # Whole county overshoots — try partial from a LARGE county
+                    need = int(ideal - pop)
+                    large_adj = [nb for cy2 in used
+                                 for nb in county_nbrs.get(cy2, set())
+                                 if nb in large]
+                    if large_adj:
+                        import heapq as _hq2
+                        target_cy = large_adj[0]
+                        # Find seed: blocks in this district adjacent to target_cy
+                        seed_blocks = []
+                        for mc in members:
+                            if assigned[mc] == -1 or assigned[mc] == next_d:
+                                for mv in ia.adj[mc]:
+                                    if (ia.county[mv] == target_cy
+                                            and assigned[mv] != -1
+                                            and assigned[mv] != next_d):
+                                        seed_blocks.append(mv)
+                        if seed_blocks:
+                            heap = [(rng.random(), s) for s in seed_blocks]
+                            _hq2.heapify(heap)
+                            seen_p = set(seed_blocks)
+                            moved_p = 0
+                            while heap and moved_p < need:
+                                _, bc = _hq2.heappop(heap)
+                                d_from = assigned[bc]
+                                # Don't empty the source
+                                src_pop = sum(ia.pop[cc] for cc in range(ia.n)
+                                              if assigned[cc] == d_from)
+                                if src_pop - ia.pop[bc] < lo:
+                                    continue
+                                assigned[bc] = next_d
+                                moved_p += ia.pop[bc]
+                                for bv in ia.adj[bc]:
+                                    if (assigned[bv] == d_from
+                                            and ia.county[bv] == target_cy
+                                            and bv not in seen_p):
+                                        seen_p.add(bv)
+                                        _hq2.heappush(heap, (rng.random(), bv))
+                            pop += moved_p
                     break
             else:
-                # No whole counties left — absorb from adjacent large county
-                large_cands = []
-                for cy2 in used:
-                    for nb in county_nbrs.get(cy2, set()):
-                        if nb in large:
-                            large_cands.append(nb)
-                if large_cands:
-                    need = ideal - pop
-                    target_cy = large_cands[0]
-                    unassigned_in_large = [c for c in county_blocks[target_cy]
-                                           if assigned[c] != -1]  # already assigned blocks
-                    # Grow from boundary into this large county's blocks
-                    boundary = [c for c in members
-                                if any(ia.county[v] == target_cy for v in ia.adj[c])]
-                    if boundary:
-                        partial = _grow_from_boundary(ia, boundary, target_cy,
-                                                       need, assigned, rng)
-                        for c in partial:
-                            assigned[c] = next_d
-                            members.append(c)
-                        pop += sum(ia.pop[c] for c in partial)
+                # No whole counties left — try partial from adjacent large county
+                need = int(ideal - pop)
+                large_adj = [nb for cy2 in used
+                             for nb in county_nbrs.get(cy2, set())
+                             if nb in large]
+                if large_adj:
+                    import heapq as _hq3
+                    target_cy = large_adj[0]
+                    seed_blocks = []
+                    for mc in members:
+                        if assigned[mc] == -1 or assigned[mc] == next_d:
+                            for mv in ia.adj[mc]:
+                                if (ia.county[mv] == target_cy
+                                        and assigned[mv] != -1
+                                        and assigned[mv] != next_d):
+                                    seed_blocks.append(mv)
+                    if seed_blocks:
+                        heap = [(rng.random(), s) for s in seed_blocks]
+                        _hq3.heapify(heap)
+                        seen_p = set(seed_blocks)
+                        moved_p = 0
+                        while heap and moved_p < need:
+                            _, bc = _hq3.heappop(heap)
+                            d_from = assigned[bc]
+                            src_pop = sum(ia.pop[cc] for cc in range(ia.n)
+                                          if assigned[cc] == d_from)
+                            if src_pop - ia.pop[bc] < lo:
+                                continue
+                            assigned[bc] = next_d
+                            moved_p += ia.pop[bc]
+                            for bv in ia.adj[bc]:
+                                if (assigned[bv] == d_from
+                                        and ia.county[bv] == target_cy
+                                        and bv not in seen_p):
+                                    seen_p.add(bv)
+                                    _hq3.heappush(heap, (rng.random(), bv))
+                        pop += moved_p
                 break
 
         for c in members:
-            assigned[c] = next_d
+            if assigned[c] == -1:
+                assigned[c] = next_d
         next_d += 1
         if verbose:
             cys = ", ".join(sorted(used))
@@ -2852,161 +2897,37 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
             # No assigned neighbour — assign to district 0
             assigned[c] = 0
 
-    # ---- Phase 4: targeted population fix for outlier groups ----
-    # Most groups from Phase 2 are already within [lo, hi]. Only 3-5 are
-    # under-populated (isolated counties). Fix those by growing into adjacent
-    # districts' blocks, preferring blocks in already-split counties.
-    import heapq as _hq
-    must_split_counties = {cy for cy, p in county_pop.items() if p > hi}
-    for _ in range(200):
-        dp = [0] * k
-        for c in range(ia.n):
-            dp[assigned[c]] += ia.pop[c]
-        d_u = min(range(k), key=lambda d: dp[d])
-        if dp[d_u] >= lo:
-            break
-        need = int(ideal - dp[d_u])
-        # Find the adjacent district with the most population to give
-        best_d = None
-        for c in range(ia.n):
-            if assigned[c] != d_u:
-                continue
-            for v in ia.adj[c]:
-                d2 = assigned[v]
-                if d2 != d_u and (best_d is None or dp[d2] > dp[best_d]):
-                    best_d = d2
-        if best_d is None or dp[best_d] <= lo:
-            break
-        can_give = dp[best_d] - lo
-        amount = min(need, can_give)
-        # Grow from d_u's boundary into best_d, preferring split-county blocks
-        seed = None
-        for c in range(ia.n):
-            if assigned[c] == d_u:
-                for v in ia.adj[c]:
-                    if assigned[v] == best_d:
-                        if seed is None or ia.county[v] in must_split_counties:
-                            seed = v
-        if seed is None:
-            break
-        heap = [(0 if ia.county[seed] in must_split_counties else 1,
-                 rng.random(), seed)]
-        seen = {seed}
-        moved = 0
-        while heap and moved < amount:
-            _, _, c = _hq.heappop(heap)
-            assigned[c] = d_u
-            moved += ia.pop[c]
-            for v in ia.adj[c]:
-                if assigned[v] == best_d and v not in seen:
-                    seen.add(v)
-                    _hq.heappush(heap, (0 if ia.county[v] in must_split_counties else 1,
-                                        rng.random(), v))
-    # For each under-populated district, BFS through district adjacency to
-    # find an over-populated district. Transfer along the path: the source
-    # gives blocks, intermediates pass them through (break even), the
-    # destination receives. Process easy cases first (small deficit, short
-    # path, large excess at source).
-    import heapq as _hq
+    # ---- Report ----
+    # Phase 4 (auto-fix) is deliberately omitted. It creates more splits than
+    # it fixes because population transfers cross small-county boundaries.
+    # The 2-5 under-populated districts are left for human input — the human
+    # can see which large county to extend into, which the algorithm can't
+    # determine without crossing small counties.
+    stuck = []
+    dp = [0] * k
+    for c in range(ia.n):
+        dp[assigned[c]] += ia.pop[c]
+    for d in range(k):
+        if dp[d] < lo:
+            stuck.append(d)
 
-    def district_adjacency():
-        adj = collections.defaultdict(set)
-        for (u, v) in ia.blen:
-            if assigned[u] != assigned[v]:
-                adj[assigned[u]].add(assigned[v])
-                adj[assigned[v]].add(assigned[u])
-        return adj
-
-    def grow_chunk(d_give, d_recv, amount):
-        """Move ~amount people from d_give to d_recv via Prim growth."""
-        seed = None
-        for c in range(ia.n):
-            if assigned[c] == d_recv:
-                for v in ia.adj[c]:
-                    if assigned[v] == d_give:
-                        seed = v
-                        break
-                if seed is not None:
-                    break
-        if seed is None:
-            return 0
-        heap = [(rng.random(), seed)]
-        seen = {seed}
-        moved = 0
-        while heap and moved < amount:
-            _, c = _hq.heappop(heap)
-            assigned[c] = d_recv
-            moved += ia.pop[c]
-            for v in ia.adj[c]:
-                if assigned[v] == d_give and v not in seen:
-                    seen.add(v)
-                    _hq.heappush(heap, (rng.random(), v))
-        return moved
-
-    for iteration in range(200):
-        if time.time() > deadline:
-            break
-        dp = [0] * k
-        for c in range(ia.n):
-            dp[assigned[c]] += ia.pop[c]
-        under = sorted([d for d in range(k) if dp[d] < lo],
-                       key=lambda d: dp[d] - lo)  # least under first
-        if not under:
-            break
-        dadj = district_adjacency()
-        fixed_any = False
-        for d_u in under:
-            deficit = int(ideal - dp[d_u])
-            if deficit <= 0:
-                continue
-            # BFS for nearest district with enough excess
-            visited = {d_u}
-            queue = [(d_u, [])]
-            path = None
-            while queue:
-                d, p = queue.pop(0)
-                excess = dp[d] - int(ideal)
-                if excess >= deficit * 0.3 and d != d_u:
-                    path = [d_u] + p + [d]
-                    break
-                if excess > 0 and d != d_u:
-                    path = [d_u] + p + [d]
-                    break
-                for nb in sorted(dadj[d], key=lambda x: -dp[x]):
-                    if nb not in visited:
-                        visited.add(nb)
-                        queue.append((nb, p + [nb]))
-            if path is None or len(path) < 2:
-                continue
-            # Transfer along the path: source gives, destination receives
-            amount = min(deficit, int(dp[path[-1]] - lo))
-            if amount <= 0:
-                continue
-            for i in range(len(path) - 1, 0, -1):
-                grow_chunk(path[i], path[i-1], amount)
-            # Update dp
-            dp = [0] * k
-            for c in range(ia.n):
-                dp[assigned[c]] += ia.pop[c]
-            fixed_any = True
-        if not fixed_any:
-            break
-
-    # ---- Phase 5: report ----
     actual_k = len(set(assigned))
-    plan = Plan(ia, assigned, actual_k)
-    dp = sorted(plan.dp)
-
     if verbose:
         seen = {}
         for c in range(ia.n):
             seen.setdefault(ia.county[c], set()).add(assigned[c])
         ns = sum(1 for s in seen.values() if len(s) > 1)
-        print(f"  build_upward: {actual_k} districts, range {dp[-1]-dp[0]:,}, "
+        plan = Plan(ia, assigned, actual_k)
+        dp_sorted = sorted(dp)
+        print(f"  build_upward: {actual_k} districts, range {dp_sorted[-1]-dp_sorted[0]:,}, "
               f"{ns} county splits, contiguous {plan.all_ok()}")
+        if stuck:
+            print(f"  {len(stuck)} district(s) need human input: "
+                  + ", ".join(f"d{d+1} ({dp[d]:,})" for d in stuck))
 
     return assigned, {"failure": None,
-                      "method": "build_upward"}
+                      "method": "build_upward",
+                      "stuck": stuck}
 
 
 def solve_county_first(ia: Iowa, k, target, mode, seed, seconds, workers=1,
