@@ -73,6 +73,7 @@ function bboxCenter(rings) {
 }
 
 export default function MapView({ outlines, countyOutlines, assignment, pops, countyLabels = true }) {
+  const [showLabels, setShowLabels] = useState(true);
   const [hover, setHover] = useState(null);
   const [view, setView] = useState(null);   // null = whole state
   const wrapRef = useRef(null);
@@ -386,7 +387,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
         {precinct ? null : (
           <DistrictOutline shapes={geom.shapes} assignment={assignment} px={px} />
         )}
-        {countyLabels ? (
+        {countyLabels && showLabels ? (
           <g className="county-labels" pointerEvents="none">
             {geom.counties.map((c) => (
               <text key={c.name} x={c.cx} y={c.cy} textAnchor="middle"
@@ -437,6 +438,11 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
             Reset
           </button>
         ) : null}
+        <button type="button" onClick={() => setShowLabels(s => !s)}
+                title={showLabels ? "Hide labels" : "Show labels"}
+                className="map-toggle-labels">
+          {showLabels ? "Aa" : "Aa"}
+        </button>
       </div>
       {hover ? (
         <div className="map-hover">

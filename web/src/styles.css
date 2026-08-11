@@ -477,6 +477,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
   border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
 }
 .map-zoom button:last-child:not(:nth-child(-n+2)) { width: auto; padding: 0 7px; font-size: 11px; }
+.map-toggle-labels { font: 600 11px/1 var(--mono) !important; opacity: 0.6; }
+.map-toggle-labels:hover { opacity: 1; }
 .map-zoom button:hover { border-color: var(--accent); color: var(--accent); }
 
 .map-zoomlevel {

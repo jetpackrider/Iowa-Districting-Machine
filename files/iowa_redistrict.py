@@ -1836,6 +1836,91 @@ CITY_LOCK_SHARE = 0.35       # largest city, as a share of a district, worth loc
 COUNTY_SPLIT_COST = 400
 CITY_SPLIT_COST = 250
 NEST_SENATE_TRIES = 6        # redraws of the senate map when one will not halve
+
+
+def county_clusters(ia: Iowa, ideal, verbose=True):
+    """Groups of adjacent small counties near one district's population.
+
+    Each returned group is a set of block indices that should be contracted
+    into one node. Cuts between groups follow county lines; cuts through
+    groups are still possible but the groups are built so that each is close
+    to one district's worth of people, making that unnecessary.
+
+    The user's strategy: a district smaller than a county should sit entirely
+    inside it, and a county that must be split should share that split with
+    just one neighbour. Forming county-level clusters before block-level
+    bisection enforces the first and makes the second the path of least
+    resistance.
+    """
+    # County populations and block membership
+    county_pop = {}
+    county_blocks = {}
+    for c in range(ia.n):
+        county_pop.setdefault(ia.county[c], 0)
+        county_pop[ia.county[c]] += ia.pop[c]
+        county_blocks.setdefault(ia.county[c], []).append(c)
+
+    # County adjacency from block borders
+    county_adj_pairs = set()
+    for (u, v) in ia.blen:
+        if ia.county[u] != ia.county[v]:
+            a, b = ia.county[u], ia.county[v]
+            county_adj_pairs.add((a, b) if a < b else (b, a))
+
+    hi = ideal * 1.01  # 1% statutory ceiling
+    small = {cy for cy, p in county_pop.items() if p <= hi}
+
+    # Union-find on small counties
+    parent = {cy: cy for cy in small}
+    size = {cy: county_pop[cy] for cy in small}
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    # Greedily merge adjacent clusters toward the ideal population
+    while True:
+        best_pair, best_err = None, float("inf")
+        for a, b in county_adj_pairs:
+            if a not in parent or b not in parent:
+                continue
+            ra, rb = find(a), find(b)
+            if ra == rb:
+                continue
+            combined = size[ra] + size[rb]
+            if combined > hi * 1.5:
+                continue
+            err = abs(combined - ideal)
+            if err < best_err:
+                best_err = err
+                best_pair = (ra, rb)
+        if best_pair is None:
+            break
+        ra, rb = best_pair
+        parent[rb] = ra
+        size[ra] += size[rb]
+
+    # Collect clusters
+    groups = {}
+    for cy in small:
+        r = find(cy)
+        groups.setdefault(r, []).append(cy)
+
+    # Convert to block-index groups
+    block_groups = []
+    for cy_list in groups.values():
+        blocks = []
+        for cy in cy_list:
+            blocks.extend(county_blocks[cy])
+        block_groups.append(blocks)
+
+    if verbose:
+        pops = [sum(ia.pop[c] for c in g) for g in block_groups]
+        large = {cy for cy, p in county_pop.items() if p > hi}
+        print(f"  county clusters: {len(block_groups)} groups from "
+              f"{len(small)} small counties ({len(large)} left to split)")
+    return block_groups
 VISIBLE_BORDER_KM = 0.05     # shortest join that still reads as one shape
 BISECT_DRIFT = 0.5           # share of its band an interior region may use
 
@@ -2133,23 +2218,25 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4, deadline=None):
                     heapq.heappush(heap, (proj[v], v))
             cut_at.append(cut)
 
-        # The raw prefix nearest the target, plus the county-aligned prefixes
-        # nearest it. Among candidates within the population window, prefer
-        # the one with the shortest cut, which produces more compact halves.
+        # Collect candidates: the raw prefix near the target, plus every
+        # county-line endpoint near it. County-line endpoints are preferred
+        # because a cut that stops where a county stops divides no county.
         running, cuts = 0, []
         for i, c in enumerate(order):
             running += sub.pop[c]
-            if running >= aim:
-                cuts.append((i + 1, running, cut_at[i]))
+            nxt = order[i + 1] if i + 1 < len(order) else None
+            on_line = nxt is None or sub.county[nxt] != sub.county[c]
+            # Keep the raw prefix nearest target and every county-line prefix
+            # within a reasonable range of it
+            if running >= aim * 0.5:
+                cuts.append((i + 1, running, cut_at[i], on_line))
+            if running > aim * 1.5:
                 break
-        # Also add a couple of candidates just past the target
-        for i in range(len(cuts), min(len(cuts) + 5, len(order))):
-            cuts.append((i + 1, sum(sub.pop[c] for c in order[:i+1]), cut_at[i]))
 
-        # Rank by population closeness, then cut length as a tiebreaker.
-        # Cut-length-first breaks population balance because the shortest
-        # cut is often far from the target population.
-        for take, ppop, clen in sorted(cuts, key=lambda t: (abs(t[1] - aim), t[2])):
+        # Rank by population closeness first (so some candidates always land
+        # in the window), then prefer county-line endpoints as a tiebreaker.
+        for take, ppop, clen, on_line in sorted(
+                cuts, key=lambda t: (abs(t[1] - aim), 0 if t[3] else 1, t[2]))[:12]:
             part = set(order[:take])
             rest = everything - part
             if not part or not rest or not sub.connected(rest):
@@ -2503,10 +2590,10 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
     sen_groups = None
     if city_protect and any(ia.city):
         sen_ideal = ia.total / k_sen
-        sen_hi = sen_ideal + target  # generous: senate gets 2x house tolerance
-        sen_groups, _sen_over = city_groups(ia, sen_hi,
-                                            cap=CITY_LOCK_SHARE * sen_ideal,
-                                            verbose=verbose)
+        sen_hi = sen_ideal + target
+        sen_groups, _ = city_groups(ia, sen_hi,
+                                    cap=CITY_LOCK_SHARE * sen_ideal,
+                                    verbose=verbose)
         sen_sub = ia.contract(sen_groups)
         if verbose:
             print(f"  senate city lock: {ia.n:,} -> {sen_sub.n:,} nodes")
