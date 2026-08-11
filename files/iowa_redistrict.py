@@ -39,6 +39,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import json
 import math
@@ -2851,104 +2852,158 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
             # No assigned neighbour — assign to district 0
             assigned[c] = 0
 
-    # ---- Phase 4: fix population imbalances via chunk transfers ----
-    # Move whole connected chunks of blocks from over-populated districts to
-    # adjacent under-populated ones. One Prim growth per transfer, not one
-    # block at a time — fast enough for 175k blocks.
+    # ---- Phase 4: targeted population fix for outlier groups ----
+    # Most groups from Phase 2 are already within [lo, hi]. Only 3-5 are
+    # under-populated (isolated counties). Fix those by growing into adjacent
+    # districts' blocks, preferring blocks in already-split counties.
     import heapq as _hq
-    for _ in range(500):
+    must_split_counties = {cy for cy, p in county_pop.items() if p > hi}
+    for _ in range(200):
+        dp = [0] * k
+        for c in range(ia.n):
+            dp[assigned[c]] += ia.pop[c]
+        d_u = min(range(k), key=lambda d: dp[d])
+        if dp[d_u] >= lo:
+            break
+        need = int(ideal - dp[d_u])
+        # Find the adjacent district with the most population to give
+        best_d = None
+        for c in range(ia.n):
+            if assigned[c] != d_u:
+                continue
+            for v in ia.adj[c]:
+                d2 = assigned[v]
+                if d2 != d_u and (best_d is None or dp[d2] > dp[best_d]):
+                    best_d = d2
+        if best_d is None or dp[best_d] <= lo:
+            break
+        can_give = dp[best_d] - lo
+        amount = min(need, can_give)
+        # Grow from d_u's boundary into best_d, preferring split-county blocks
+        seed = None
+        for c in range(ia.n):
+            if assigned[c] == d_u:
+                for v in ia.adj[c]:
+                    if assigned[v] == best_d:
+                        if seed is None or ia.county[v] in must_split_counties:
+                            seed = v
+        if seed is None:
+            break
+        heap = [(0 if ia.county[seed] in must_split_counties else 1,
+                 rng.random(), seed)]
+        seen = {seed}
+        moved = 0
+        while heap and moved < amount:
+            _, _, c = _hq.heappop(heap)
+            assigned[c] = d_u
+            moved += ia.pop[c]
+            for v in ia.adj[c]:
+                if assigned[v] == best_d and v not in seen:
+                    seen.add(v)
+                    _hq.heappush(heap, (0 if ia.county[v] in must_split_counties else 1,
+                                        rng.random(), v))
+    # For each under-populated district, BFS through district adjacency to
+    # find an over-populated district. Transfer along the path: the source
+    # gives blocks, intermediates pass them through (break even), the
+    # destination receives. Process easy cases first (small deficit, short
+    # path, large excess at source).
+    import heapq as _hq
+
+    def district_adjacency():
+        adj = collections.defaultdict(set)
+        for (u, v) in ia.blen:
+            if assigned[u] != assigned[v]:
+                adj[assigned[u]].add(assigned[v])
+                adj[assigned[v]].add(assigned[u])
+        return adj
+
+    def grow_chunk(d_give, d_recv, amount):
+        """Move ~amount people from d_give to d_recv via Prim growth."""
+        seed = None
+        for c in range(ia.n):
+            if assigned[c] == d_recv:
+                for v in ia.adj[c]:
+                    if assigned[v] == d_give:
+                        seed = v
+                        break
+                if seed is not None:
+                    break
+        if seed is None:
+            return 0
+        heap = [(rng.random(), seed)]
+        seen = {seed}
+        moved = 0
+        while heap and moved < amount:
+            _, c = _hq.heappop(heap)
+            assigned[c] = d_recv
+            moved += ia.pop[c]
+            for v in ia.adj[c]:
+                if assigned[v] == d_give and v not in seen:
+                    seen.add(v)
+                    _hq.heappush(heap, (rng.random(), v))
+        return moved
+
+    for iteration in range(200):
         if time.time() > deadline:
             break
         dp = [0] * k
         for c in range(ia.n):
             dp[assigned[c]] += ia.pop[c]
-        worst_under = min(range(k), key=lambda d: dp[d])
-        if dp[worst_under] >= lo:
+        under = sorted([d for d in range(k) if dp[d] < lo],
+                       key=lambda d: dp[d] - lo)  # least under first
+        if not under:
             break
-        # Find the adjacent district with the MOST population (can give some up)
-        best_over = None
-        for c in range(ia.n):
-            if assigned[c] != worst_under:
+        dadj = district_adjacency()
+        fixed_any = False
+        for d_u in under:
+            deficit = int(ideal - dp[d_u])
+            if deficit <= 0:
                 continue
-            for v in ia.adj[c]:
-                d_over = assigned[v]
-                if d_over == worst_under:
-                    continue
-                if dp[d_over] > lo:  # has room to give
-                    if best_over is None or dp[d_over] > dp[best_over]:
-                        best_over = d_over
-            if best_over is not None:
-                break
-        if best_over is None:
-            break  # no neighbour can give
-        # Grow a chunk from worst_under's boundary into best_over.
-        # Only move what the donor can spare — it must stay above lo.
-        need = int(ideal - dp[worst_under])
-        can_give = dp[best_over] - lo
-        if can_give <= 0:
+            # BFS for nearest district with enough excess
+            visited = {d_u}
+            queue = [(d_u, [])]
+            path = None
+            while queue:
+                d, p = queue.pop(0)
+                excess = dp[d] - int(ideal)
+                if excess >= deficit * 0.3 and d != d_u:
+                    path = [d_u] + p + [d]
+                    break
+                if excess > 0 and d != d_u:
+                    path = [d_u] + p + [d]
+                    break
+                for nb in sorted(dadj[d], key=lambda x: -dp[x]):
+                    if nb not in visited:
+                        visited.add(nb)
+                        queue.append((nb, p + [nb]))
+            if path is None or len(path) < 2:
+                continue
+            # Transfer along the path: source gives, destination receives
+            amount = min(deficit, int(dp[path[-1]] - lo))
+            if amount <= 0:
+                continue
+            for i in range(len(path) - 1, 0, -1):
+                grow_chunk(path[i], path[i-1], amount)
+            # Update dp
+            dp = [0] * k
+            for c in range(ia.n):
+                dp[assigned[c]] += ia.pop[c]
+            fixed_any = True
+        if not fixed_any:
             break
-        need = min(need, can_give)
-        seed = None
-        for c in range(ia.n):
-            if assigned[c] == worst_under:
-                for v in ia.adj[c]:
-                    if assigned[v] == best_over:
-                        seed = v
-                        break
-            if seed is not None:
-                break
-        if seed is None:
-            break
-        heap = [(rng.random(), seed)]
-        seen = {seed}
-        moved = 0
-        while heap and moved < need:
-            _, c = _hq.heappop(heap)
-            assigned[c] = worst_under
-            moved += ia.pop[c]
-            for v in ia.adj[c]:
-                if assigned[v] == best_over and v not in seen:
-                    seen.add(v)
-                    _hq.heappush(heap, (rng.random(), v))
 
-    # ---- Phase 5: contiguity repair ----
-    # Some transfers may have disconnected a district. Find stranded pieces
-    # and fold them into the adjacent district with the most population room.
-    for d in range(k):
-        members = set(c for c in range(ia.n) if assigned[c] == d)
-        if not members:
-            continue
-        comps = ia.components(members)
-        if len(comps) <= 1:
-            continue
-        comps.sort(key=lambda comp: -sum(ia.pop[c] for c in comp))
-        for stray in comps[1:]:
-            stray_set = set(stray)
-            # Which districts touch this stray?
-            touching = {}
-            for c in stray:
-                for v in ia.adj[c]:
-                    if assigned[v] != d:
-                        touching[assigned[v]] = touching.get(assigned[v], 0) + 1
-            if touching:
-                best_d = max(touching, key=touching.get)
-                for c in stray:
-                    assigned[c] = best_d
-
-    # ---- Phase 6: report ----
-    dp = [0] * k
-    for c in range(ia.n):
-        dp[assigned[c]] += ia.pop[c]
-    dp = sorted(dp)
+    # ---- Phase 5: report ----
+    actual_k = len(set(assigned))
+    plan = Plan(ia, assigned, actual_k)
+    dp = sorted(plan.dp)
 
     if verbose:
         seen = {}
         for c in range(ia.n):
             seen.setdefault(ia.county[c], set()).add(assigned[c])
         ns = sum(1 for s in seen.values() if len(s) > 1)
-        plan = Plan(ia, assigned, k)
-        print(f"  build_upward: range {dp[-1]-dp[0]:,}, {ns} county splits, "
-              f"contiguous {plan.all_ok()}")
+        print(f"  build_upward: {actual_k} districts, range {dp[-1]-dp[0]:,}, "
+              f"{ns} county splits, contiguous {plan.all_ok()}")
 
     return assigned, {"failure": None,
                       "method": "build_upward"}
