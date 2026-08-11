@@ -652,6 +652,130 @@ def anneal(plan: Plan, target, mode, ideal, rng, iters, deadline):
     return plan.like(best_asg)
 
 
+def repair_county_splits(ia: Iowa, asg, k, target, mode, verbose=True):
+    """Reduce small-county splits via absorb-and-shed.
+
+    For each small county split between districts: move the minority
+    fragment to the majority (absorb), then if the majority overflows, shed
+    equal-population blocks to a neighbour through an already-split county
+    (shed). The shed doesn't add new splits because it happens inside large
+    counties that are split regardless.
+
+    Iterates until no fragment is fixable. Each fix changes the population
+    distribution, potentially making other fragments fixable.
+    """
+    ideal = ia.total / k
+    if mode == "range":
+        lo, hi = int(ideal - target / 2), int(ideal + target / 2)
+    else:
+        lo, hi = int(ideal - target), int(ideal + target)
+
+    county_pop = {}
+    for c in range(ia.n):
+        county_pop.setdefault(ia.county[c], 0)
+        county_pop[ia.county[c]] += ia.pop[c]
+    must_split = {cy for cy, p in county_pop.items() if p > hi}
+
+    def dp():
+        d = [0] * k
+        for c in range(ia.n):
+            d[asg[c]] += ia.pop[c]
+        return d
+
+    def try_shed(d_over, amount):
+        """Move ~amount people from d_over to neighbours, in split counties."""
+        d = dp()
+        candidates = []
+        for c in range(ia.n):
+            if asg[c] != d_over:
+                continue
+            for v in ia.adj[c]:
+                d_t = asg[v]
+                if d_t == d_over or d[d_t] + ia.pop[c] > hi:
+                    continue
+                in_split = ia.county[c] in must_split
+                # Also OK if the target already has blocks in this county
+                if not in_split:
+                    has_county = any(ia.county[b] == ia.county[c]
+                                     for b in range(ia.n)
+                                     if asg[b] == d_t and b != c)
+                    if not has_county:
+                        continue
+                candidates.append((0 if in_split else 1, -ia.pop[c], c, d_t))
+                break
+        candidates.sort()
+        moved = 0
+        for _, _, c, d_t in candidates:
+            if moved >= amount:
+                break
+            d[d_over] -= ia.pop[c]
+            d[d_t] += ia.pop[c]
+            if d[d_over] < lo or d[d_t] > hi:
+                d[d_over] += ia.pop[c]
+                d[d_t] -= ia.pop[c]
+                continue
+            survivors = set(b for b in range(ia.n) if asg[b] == d_over) - {c}
+            if not survivors or not ia.connected(survivors):
+                d[d_over] += ia.pop[c]
+                d[d_t] -= ia.pop[c]
+                continue
+            asg[c] = d_t
+            moved += ia.pop[c]
+        return moved
+
+    fixed = 0
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        d = dp()
+        cy_d = {}
+        for c in range(ia.n):
+            cy_d.setdefault(ia.county[c], {}).setdefault(asg[c], []).append(c)
+        best_fix = None
+        for cy, dists in cy_d.items():
+            if cy in must_split or len(dists) <= 1:
+                continue
+            maj = max(dists, key=lambda dd: sum(ia.pop[c] for c in dists[dd]))
+            for d_min in dists:
+                if d_min == maj:
+                    continue
+                frag = dists[d_min]
+                frag_pop = sum(ia.pop[c] for c in frag)
+                slack = hi - d[maj]
+                if frag_pop <= slack:
+                    best_fix = (cy, d_min, maj, frag, 0)
+                    break
+                overflow = frag_pop - slack
+                if overflow <= 5000:
+                    best_fix = (cy, d_min, maj, frag, overflow)
+                    break
+            if best_fix:
+                break
+        if not best_fix:
+            break
+        cy, d_min, maj, frag, overflow = best_fix
+        if overflow > 0:
+            shed = try_shed(maj, overflow + 1)
+            if shed < overflow:
+                continue  # couldn't shed enough
+        # Contiguity check for d_min
+        survivors = set(c for c in range(ia.n) if asg[c] == d_min) - set(frag)
+        if not survivors or not ia.connected(survivors):
+            continue
+        for c in frag:
+            asg[c] = maj
+        fixed += 1
+
+    if verbose and fixed:
+        d = sorted(dp())
+        seen = {}
+        for c in range(ia.n):
+            seen.setdefault(ia.county[c], set()).add(asg[c])
+        ns = sum(1 for s in seen.values() if len(s) > 1)
+        print(f"  repair splits: {fixed} fragments consolidated, "
+              f"range {d[-1]-d[0]:,}, {ns} counties split")
+    return asg
+
+
 def consolidate_counties(ia: Iowa, asg, k, target, mode, verbose=True):
     """Move entire county fragments to reduce splits.
 
@@ -668,9 +792,9 @@ def consolidate_counties(ia: Iowa, asg, k, target, mode, verbose=True):
     """
     ideal = ia.total / k
     if mode == "range":
-        lo, hi = ideal - target / 2, ideal + target / 2
+        lo, hi = int(ideal - target / 2), int(ideal + target / 2)
     else:
-        lo, hi = ideal - target, ideal + target
+        lo, hi = int(ideal - target), int(ideal + target)
 
     # county -> {district: [block indices]}
     cy_d = {}
@@ -2164,18 +2288,30 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4, deadline=None):
         start = min(range(sub.n), key=lambda c: proj[c])
         order, pop = [], 0
         heap, seen = [(proj[start], start)], {start}
-        # Track the cut length (border between part and complement)
-        # incrementally. When a block joins the part, its edges to blocks
-        # already inside become internal (subtract from cut), and its edges
-        # to blocks still outside become cut (add to cut). This gives the
-        # exact cut length at every prefix for free, and a shorter cut
-        # produces more compact halves.
         cut = 0.0
-        cut_at = []  # cut length at each prefix position
+        cut_at = []
+        # Track how many counties are split at each prefix. A county is split
+        # when some of its blocks are in the part and some are out. This is
+        # the most direct way to reduce splits: rank candidates by how many
+        # counties they divide, and prefer the ones that divide fewer.
+        cy_in = {}
+        cy_tot = {}
+        for cc in range(sub.n):
+            cy_tot.setdefault(sub.county[cc], 0)
+            cy_tot[sub.county[cc]] += 1
+        split_at = []
+        n_partial = 0  # counties with 0 < in_count < total
         while heap:
             _, c = heapq.heappop(heap)
             order.append(c)
             pop += sub.pop[c]
+            cy = sub.county[c]
+            was = cy_in.get(cy, 0)
+            cy_in[cy] = was + 1
+            if was == 0 and cy_tot[cy] > 1:
+                n_partial += 1
+            elif was + 1 == cy_tot[cy] and was > 0:
+                n_partial -= 1
             for v in sub.adj[c]:
                 if v in seen:
                     cut -= sub.blen.get((c, v), 0.0)
@@ -2184,6 +2320,7 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4, deadline=None):
                     seen.add(v)
                     heapq.heappush(heap, (proj[v], v))
             cut_at.append(cut)
+            split_at.append(n_partial)
 
         # Collect candidates: the raw prefix near the target, plus every
         # county-line endpoint near it. County-line endpoints are preferred
@@ -2193,17 +2330,14 @@ def _grow_part(sub: Iowa, aim, rng, tries=32, want=4, deadline=None):
             running += sub.pop[c]
             nxt = order[i + 1] if i + 1 < len(order) else None
             on_line = nxt is None or sub.county[nxt] != sub.county[c]
-            # Keep the raw prefix nearest target and every county-line prefix
-            # within a reasonable range of it
-            if running >= aim * 0.5:
-                cuts.append((i + 1, running, cut_at[i], on_line))
-            if running > aim * 1.5:
+            if running >= aim * 0.3:
+                cuts.append((i + 1, running, cut_at[i], on_line, split_at[i]))
+            if running > aim * 1.7:
                 break
 
-        # Rank by population closeness first (so some candidates always land
-        # in the window), then prefer county-line endpoints as a tiebreaker.
-        for take, ppop, clen, on_line in sorted(
-                cuts, key=lambda t: (abs(t[1] - aim), 0 if t[3] else 1, t[2]))[:12]:
+        # Rank by population closeness, then fewer splits, then cut length.
+        for take, ppop, clen, on_line, nsplits in sorted(
+                cuts, key=lambda t: (abs(t[1] - aim), t[4], t[2]))[:16]:
             part = set(order[:take])
             rest = everything - part
             if not part or not rest or not sub.connected(rest):
@@ -2694,7 +2828,6 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
             # Post-bisection refinement on the final house plan
             remaining = deadline - time.time()
             if remaining > 10:
-                asg = consolidate_counties(ia, asg, k, target, mode, verbose=verbose)
                 asg = refine_plan(ia, asg, k, target, mode,
                                   min(remaining * 0.6, 120), verbose=verbose)
             return asg, {"senate": sen_asg, "senate_of": senate_of,
@@ -2956,9 +3089,8 @@ def solve_by_bisection(ia: Iowa, k, target, mode, seed, seconds, workers=1,
     # rounds of single transfers on the boundary.
     remaining = deadline - time.time()
     if _refine and remaining > 10 and ia.unit != "counties":
-        asg = consolidate_counties(ia, asg, k, target, mode, verbose=verbose)
         asg = refine_plan(ia, asg, k, target, mode,
-                          min(remaining * 0.6, 120), verbose=verbose)
+                          min(remaining * 0.5, 60), verbose=verbose)
     return asg, info
 
 
