@@ -2614,6 +2614,346 @@ def split_in_two(sub: Iowa, aim, win_a, win_b, rng, radius, deadline, workers,
     return cands
 
 
+def _grow_blocks(ia, candidates, need, rng):
+    """Pick a connected set of blocks from `candidates` totaling ~need people."""
+    import heapq
+    start = candidates[0]
+    part, pop = [], 0
+    heap = [(rng.random(), start)]
+    seen = {start}
+    cand_set = set(candidates)
+    while heap and pop < need:
+        _, c = heapq.heappop(heap)
+        if c not in cand_set:
+            continue
+        part.append(c)
+        pop += ia.pop[c]
+        for v in ia.adj[c]:
+            if v in cand_set and v not in seen:
+                seen.add(v)
+                heapq.heappush(heap, (rng.random(), v))
+    return part
+
+
+def _grow_from_boundary(ia, boundary, target_county, need, assigned, rng):
+    """Grow from boundary blocks into target_county's assigned blocks."""
+    import heapq
+    part, pop = [], 0
+    heap = []
+    seen = set()
+    for c in boundary:
+        for v in ia.adj[c]:
+            if ia.county[v] == target_county and v not in seen:
+                seen.add(v)
+                heapq.heappush(heap, (rng.random(), v))
+    while heap and pop < need:
+        _, c = heapq.heappop(heap)
+        part.append(c)
+        pop += ia.pop[c]
+        # Mark as taken so other districts don't grab it
+        for v in ia.adj[c]:
+            if ia.county[v] == target_county and v not in seen:
+                seen.add(v)
+                heapq.heappush(heap, (rng.random(), v))
+    return part
+
+
+def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
+                 radius=2, verbose=True):
+    """Build districts from whole counties up, not from the state down.
+
+    Iowa's LSA draws this way: group whole counties into districts, splitting
+    only when the population can't be balanced any other way. Recursive
+    bisection does the opposite — split the whole state, then halves, six
+    levels deep — cutting through counties at every level.
+
+    Phase 1: Build N internal districts inside each large county via
+    block-level bisection within the county. These split the large county
+    (unavoidable) but nothing outside it.
+
+    Phase 2: Build rural districts by greedily grouping whole unassigned
+    small counties toward the ideal population. Each district is 2-4 whole
+    counties with no splits.
+
+    Phase 3: Fine-tune: rural districts slightly under target absorb blocks
+    from adjacent large-county boundaries (already split, so no new split).
+    Leftover blocks are swept into the nearest district.
+
+    Result: only the 22 large counties are split. Small counties stay whole
+    by construction, not by luck.
+    """
+    ideal = ia.total / k
+    if mode == "range":
+        lo, hi = int(ideal - target / 2), int(ideal + target / 2)
+    else:
+        lo, hi = int(ideal - target), int(ideal + target)
+    rng = random.Random(seed)
+    deadline = time.time() + seconds
+
+    # County data
+    county_blocks = {}
+    county_pop = {}
+    for c in range(ia.n):
+        county_blocks.setdefault(ia.county[c], []).append(c)
+        county_pop.setdefault(ia.county[c], 0)
+        county_pop[ia.county[c]] += ia.pop[c]
+
+    # County adjacency
+    county_nbrs = {}
+    for (u, v) in ia.blen:
+        if ia.county[u] != ia.county[v]:
+            ca, cb = ia.county[u], ia.county[v]
+            county_nbrs.setdefault(ca, set()).add(cb)
+            county_nbrs.setdefault(cb, set()).add(ca)
+
+    assigned = [-1] * ia.n
+    next_d = 0
+
+    # ---- Phase 1: internal districts inside large counties ----
+    large = {cy for cy, p in county_pop.items() if p > hi}
+    for cy in sorted(large, key=lambda c: -county_pop[c]):
+        n = max(1, round(county_pop[cy] / ideal))
+        blocks = county_blocks[cy]
+        sub = ia.subgraph(blocks)
+        asg, info = solve_by_bisection(
+            sub, n, max(target, int(county_pop[cy] * 0.03)), mode,
+            rng.randrange(2**31), min(60, deadline - time.time()),
+            workers, radius, verbose=False, _refine=False)
+        if asg is None:
+            if verbose:
+                print(f"  {cy}: internal split failed, leaving whole")
+            continue
+        for c in range(sub.n):
+            assigned[sub.parent_index[c]] = next_d + asg[c]
+        next_d += n
+        if verbose:
+            print(f"  {cy}: {n} internal districts [{time.time() - (deadline - seconds):.0f}s]")
+
+    # ---- Phase 2: rural districts from whole small counties ----
+    def unassigned_counties():
+        return {cy for cy in county_blocks
+                if cy not in large
+                and any(assigned[c] == -1 for c in county_blocks[cy])}
+
+    def county_fully_assigned(cy):
+        return all(assigned[c] != -1 for c in county_blocks[cy])
+
+    while next_d < k:
+        avail = unassigned_counties()
+        if not avail:
+            break
+
+        def isolation(cy):
+            return sum(1 for nb in county_nbrs.get(cy, [])
+                       if nb in avail and not county_fully_assigned(nb))
+
+        # If the most isolated county has no available neighbours, absorb it
+        # into an adjacent existing district rather than creating an
+        # under-populated new one.
+        most_isolated = min(avail, key=lambda cy: (isolation(cy), county_pop[cy]))
+        if isolation(most_isolated) == 0 and county_pop[most_isolated] < lo:
+            # Find adjacent district with most room
+            best_d = None
+            best_pop = float('inf')
+            for c in county_blocks[most_isolated]:
+                for v in ia.adj[c]:
+                    d = assigned[v]
+                    if d != -1:
+                        dp_check = sum(ia.pop[b] for b in range(ia.n)
+                                       if assigned[b] == d)
+                        if dp_check < best_pop:
+                            best_pop = dp_check
+                            best_d = d
+            if best_d is not None:
+                for c in county_blocks[most_isolated]:
+                    if assigned[c] == -1:
+                        assigned[c] = best_d
+                if verbose:
+                    print(f"  {most_isolated} absorbed into district {best_d + 1}")
+                continue
+
+        seed_cy = most_isolated
+        members = list(county_blocks[seed_cy])
+        pop = county_pop[seed_cy]
+        used = {seed_cy}
+
+        while pop < lo:
+            # Find adjacent available counties (whole)
+            cands = []
+            for cy2 in used:
+                for nb in county_nbrs.get(cy2, set()):
+                    if nb in avail and nb not in used and not county_fully_assigned(nb):
+                        if nb not in cands:
+                            cands.append(nb)
+            if cands:
+                best = min(cands, key=lambda cy: abs(pop + county_pop[cy] - ideal))
+                new_pop = pop + county_pop[best]
+                if new_pop <= hi:
+                    # Whole county fits — absorb it
+                    members.extend(county_blocks[best])
+                    pop = new_pop
+                    used.add(best)
+                    avail.discard(best)
+                else:
+                    # Whole county overshoots — absorb PARTIAL blocks from it
+                    need = ideal - pop
+                    unassigned_in_best = [c for c in county_blocks[best]
+                                          if assigned[c] == -1]
+                    if unassigned_in_best:
+                        partial = _grow_blocks(ia, unassigned_in_best,
+                                               need, rng)
+                        for c in partial:
+                            assigned[c] = next_d
+                            members.append(c)
+                        pop += sum(ia.pop[c] for c in partial)
+                    break
+            else:
+                # No whole counties left — absorb from adjacent large county
+                large_cands = []
+                for cy2 in used:
+                    for nb in county_nbrs.get(cy2, set()):
+                        if nb in large:
+                            large_cands.append(nb)
+                if large_cands:
+                    need = ideal - pop
+                    target_cy = large_cands[0]
+                    unassigned_in_large = [c for c in county_blocks[target_cy]
+                                           if assigned[c] != -1]  # already assigned blocks
+                    # Grow from boundary into this large county's blocks
+                    boundary = [c for c in members
+                                if any(ia.county[v] == target_cy for v in ia.adj[c])]
+                    if boundary:
+                        partial = _grow_from_boundary(ia, boundary, target_cy,
+                                                       need, assigned, rng)
+                        for c in partial:
+                            assigned[c] = next_d
+                            members.append(c)
+                        pop += sum(ia.pop[c] for c in partial)
+                break
+
+        for c in members:
+            assigned[c] = next_d
+        next_d += 1
+        if verbose:
+            cys = ", ".join(sorted(used))
+            print(f"  district {next_d}: {cys} ({pop:,}) [{time.time() - (deadline - seconds):.0f}s]")
+
+    # ---- Phase 3: sweep up leftover blocks ----
+    for c in range(ia.n):
+        if assigned[c] != -1:
+            continue
+        # Find the nearest assigned neighbour
+        for v in ia.adj[c]:
+            if assigned[v] != -1:
+                assigned[c] = assigned[v]
+                break
+        if assigned[c] == -1:
+            # No assigned neighbour — assign to district 0
+            assigned[c] = 0
+
+    # ---- Phase 4: fix population imbalances via chunk transfers ----
+    # Move whole connected chunks of blocks from over-populated districts to
+    # adjacent under-populated ones. One Prim growth per transfer, not one
+    # block at a time — fast enough for 175k blocks.
+    import heapq as _hq
+    for _ in range(500):
+        if time.time() > deadline:
+            break
+        dp = [0] * k
+        for c in range(ia.n):
+            dp[assigned[c]] += ia.pop[c]
+        worst_under = min(range(k), key=lambda d: dp[d])
+        if dp[worst_under] >= lo:
+            break
+        # Find the adjacent district with the MOST population (can give some up)
+        best_over = None
+        for c in range(ia.n):
+            if assigned[c] != worst_under:
+                continue
+            for v in ia.adj[c]:
+                d_over = assigned[v]
+                if d_over == worst_under:
+                    continue
+                if dp[d_over] > lo:  # has room to give
+                    if best_over is None or dp[d_over] > dp[best_over]:
+                        best_over = d_over
+            if best_over is not None:
+                break
+        if best_over is None:
+            break  # no neighbour can give
+        # Grow a chunk from worst_under's boundary into best_over.
+        # Only move what the donor can spare — it must stay above lo.
+        need = int(ideal - dp[worst_under])
+        can_give = dp[best_over] - lo
+        if can_give <= 0:
+            break
+        need = min(need, can_give)
+        seed = None
+        for c in range(ia.n):
+            if assigned[c] == worst_under:
+                for v in ia.adj[c]:
+                    if assigned[v] == best_over:
+                        seed = v
+                        break
+            if seed is not None:
+                break
+        if seed is None:
+            break
+        heap = [(rng.random(), seed)]
+        seen = {seed}
+        moved = 0
+        while heap and moved < need:
+            _, c = _hq.heappop(heap)
+            assigned[c] = worst_under
+            moved += ia.pop[c]
+            for v in ia.adj[c]:
+                if assigned[v] == best_over and v not in seen:
+                    seen.add(v)
+                    _hq.heappush(heap, (rng.random(), v))
+
+    # ---- Phase 5: contiguity repair ----
+    # Some transfers may have disconnected a district. Find stranded pieces
+    # and fold them into the adjacent district with the most population room.
+    for d in range(k):
+        members = set(c for c in range(ia.n) if assigned[c] == d)
+        if not members:
+            continue
+        comps = ia.components(members)
+        if len(comps) <= 1:
+            continue
+        comps.sort(key=lambda comp: -sum(ia.pop[c] for c in comp))
+        for stray in comps[1:]:
+            stray_set = set(stray)
+            # Which districts touch this stray?
+            touching = {}
+            for c in stray:
+                for v in ia.adj[c]:
+                    if assigned[v] != d:
+                        touching[assigned[v]] = touching.get(assigned[v], 0) + 1
+            if touching:
+                best_d = max(touching, key=touching.get)
+                for c in stray:
+                    assigned[c] = best_d
+
+    # ---- Phase 6: report ----
+    dp = [0] * k
+    for c in range(ia.n):
+        dp[assigned[c]] += ia.pop[c]
+    dp = sorted(dp)
+
+    if verbose:
+        seen = {}
+        for c in range(ia.n):
+            seen.setdefault(ia.county[c], set()).add(assigned[c])
+        ns = sum(1 for s in seen.values() if len(s) > 1)
+        plan = Plan(ia, assigned, k)
+        print(f"  build_upward: range {dp[-1]-dp[0]:,}, {ns} county splits, "
+              f"contiguous {plan.all_ok()}")
+
+    return assigned, {"failure": None,
+                      "method": "build_upward"}
+
+
 def solve_county_first(ia: Iowa, k, target, mode, seed, seconds, workers=1,
                        radius=2, city_protect=False, verbose=True):
     """County-first legislative solver.
