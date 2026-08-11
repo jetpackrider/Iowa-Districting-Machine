@@ -1839,88 +1839,55 @@ NEST_SENATE_TRIES = 6        # redraws of the senate map when one will not halve
 
 
 def county_clusters(ia: Iowa, ideal, verbose=True):
-    """Groups of adjacent small counties near one district's population.
+    """Pre-split large counties into chunks, keep small counties whole.
 
-    Each returned group is a set of block indices that should be contracted
-    into one node. Cuts between groups follow county lines; cuts through
-    groups are still possible but the groups are built so that each is close
-    to one district's worth of people, making that unnecessary.
+    Returns a list of block-index groups for contraction. Each small county
+    is one group (unsplittable). Each large county is split into contiguous
+    chunks near `ideal` population via block-level bisection within the
+    county.
 
-    The user's strategy: a district smaller than a county should sit entirely
-    inside it, and a county that must be split should share that split with
-    just one neighbour. Forming county-level clusters before block-level
-    bisection enforces the first and makes the second the path of least
-    resistance.
+    The resulting hybrid graph — small counties as atomic nodes, large-county
+    chunks as roughly equal nodes — can then be solved at senate level.
+    Because small counties are atomic, the senate cut can only split large
+    counties, which must be split anyway.
     """
-    # County populations and block membership
-    county_pop = {}
     county_blocks = {}
+    county_pop = {}
     for c in range(ia.n):
+        county_blocks.setdefault(ia.county[c], []).append(c)
         county_pop.setdefault(ia.county[c], 0)
         county_pop[ia.county[c]] += ia.pop[c]
-        county_blocks.setdefault(ia.county[c], []).append(c)
 
-    # County adjacency from block borders
-    county_adj_pairs = set()
-    for (u, v) in ia.blen:
-        if ia.county[u] != ia.county[v]:
-            a, b = ia.county[u], ia.county[v]
-            county_adj_pairs.add((a, b) if a < b else (b, a))
-
-    hi = ideal * 1.01  # 1% statutory ceiling
-    small = {cy for cy, p in county_pop.items() if p <= hi}
-
-    # Union-find on small counties
-    parent = {cy: cy for cy in small}
-    size = {cy: county_pop[cy] for cy in small}
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    # Greedily merge adjacent clusters toward the ideal population
-    while True:
-        best_pair, best_err = None, float("inf")
-        for a, b in county_adj_pairs:
-            if a not in parent or b not in parent:
-                continue
-            ra, rb = find(a), find(b)
-            if ra == rb:
-                continue
-            combined = size[ra] + size[rb]
-            if combined > hi * 1.5:
-                continue
-            err = abs(combined - ideal)
-            if err < best_err:
-                best_err = err
-                best_pair = (ra, rb)
-        if best_pair is None:
-            break
-        ra, rb = best_pair
-        parent[rb] = ra
-        size[ra] += size[rb]
-
-    # Collect clusters
-    groups = {}
-    for cy in small:
-        r = find(cy)
-        groups.setdefault(r, []).append(cy)
-
-    # Convert to block-index groups
-    block_groups = []
-    for cy_list in groups.values():
-        blocks = []
-        for cy in cy_list:
-            blocks.extend(county_blocks[cy])
-        block_groups.append(blocks)
+    hi = ideal * 1.01
+    groups = []
+    n_large = 0
+    for cy, blocks in county_blocks.items():
+        total = county_pop[cy]
+        if total <= hi:
+            groups.append(blocks)
+        else:
+            n_large += 1
+            n_chunks = max(2, round(total / ideal))
+            sub = ia.subgraph(blocks)
+            rng = random.Random(hash(cy) % (2**31))
+            chunk_target = int(total * 0.02 / n_chunks)
+            asg, _ = solve_by_bisection(
+                sub, n_chunks, max(chunk_target, int(ideal * 0.05)),
+                "range", rng.randrange(2**31), 60, 1,
+                verbose=False, _refine=False)
+            if asg is not None:
+                for d in range(n_chunks):
+                    chunk = [sub.parent_index[c] for c in range(sub.n)
+                             if asg[c] == d]
+                    if chunk:
+                        groups.append(chunk)
+            else:
+                groups.append(blocks)
 
     if verbose:
-        pops = [sum(ia.pop[c] for c in g) for g in block_groups]
-        large = {cy for cy, p in county_pop.items() if p > hi}
-        print(f"  county clusters: {len(block_groups)} groups from "
-              f"{len(small)} small counties ({len(large)} left to split)")
-    return block_groups
+        print(f"  county clusters: {len(groups)} groups "
+              f"({n_large} large counties pre-split)")
+    return groups
 VISIBLE_BORDER_KM = 0.05     # shortest join that still reads as one shape
 BISECT_DRIFT = 0.5           # share of its band an interior region may use
 
@@ -2513,6 +2480,109 @@ def split_in_two(sub: Iowa, aim, win_a, win_b, rng, radius, deadline, workers,
     return cands
 
 
+def solve_county_first(ia: Iowa, k, target, mode, seed, seconds, workers=1,
+                       radius=2, city_protect=False, verbose=True):
+    """County-first legislative solver.
+
+    Most county splits come from bisection cutting through small counties.
+    This solver avoids them by solving the senate map on a hybrid graph
+    where small counties are atomic nodes and large counties are pre-split
+    into chunks. The senate solver never sees individual blocks of small
+    counties, so it cannot split them.
+
+    Flow:
+    1. Pre-split each large county into ~ideal chunks via block bisection
+    2. Contract small counties and chunks into a hybrid graph
+    3. Solve senate (k/2) on the hybrid graph with seed+anneal+polish
+    4. Expand to blocks, halve each senate district
+
+    Only large counties are split (unavoidably). Small counties stay whole
+    through the senate pass. Halving may split a few, but the county-aware
+    sweep keeps that minimal.
+    """
+    if k % 2:
+        return None, {"failure": f"nested maps need an even district count, not {k}"}
+    k_sen = k // 2
+    ideal = ia.total / k
+    sen_ideal = ia.total / k_sen
+    if mode == "range":
+        lo = int(math.floor(ideal - target / 2))
+        hi = int(math.ceil(ideal + target / 2))
+    else:
+        lo, hi = pop_window(ia, k, target, mode)
+
+    t0 = time.time()
+    groups = county_clusters(ia, sen_ideal, verbose=verbose)
+    hybrid = ia.contract(groups)
+
+    # Solve senate on the hybrid graph using bisection. With only ~118 nodes,
+    # bisection is fast and the population window is easy to hit. Small
+    # counties are atomic nodes so they cannot be split.
+    sen_target = target * 2
+    sen_budget = seconds * 0.4
+    sen_plan, sen_tries = generate(
+        hybrid, k_sen, sen_target, mode, sen_budget, seed, radius,
+        verbose=False, workers=workers, patience=3)
+
+    if sen_plan is None or sen_plan.violation(mode, sen_ideal) > sen_target:
+        if verbose:
+            v = sen_plan.violation(mode, sen_ideal) if sen_plan else "?"
+            print(f"  senate pass failed (violation {v:,})")
+        return None, {"failure": f"no balanced senate map on hybrid graph"}
+
+    sen_asg_h = sen_plan.asg
+
+    # Expand senate assignment to blocks
+    sen_asg = [0] * ia.n
+    for g in range(hybrid.n):
+        for c in hybrid.parent_index[g]:
+            sen_asg[c] = sen_asg_h[g]
+
+    if verbose:
+        dp = sorted(sum(ia.pop[c] for c in range(ia.n) if sen_asg[c] == d)
+                    for d in range(k_sen))
+        print(f"  senate: {k_sen} districts, range {dp[-1]-dp[0]:,} "
+              f"from {hybrid.n} hybrid nodes [{time.time()-t0:.0f}s]")
+
+    # Halve each senate district into two house districts
+    halve_deadline = time.time() + seconds * 0.4
+    asg = [0] * ia.n
+    senate_of = [0] * ia.n
+    label = 0
+    for d in range(k_sen):
+        if time.time() > halve_deadline:
+            return None, {"failure": f"ran out of time while halving district {d+1}"}
+        members = [c for c in range(ia.n) if sen_asg[c] == d]
+        sub = ia.subgraph(members)
+        pop = sub.total
+        win_a = (max(lo, pop - hi), min(hi, pop - lo))
+        win_b = (pop - win_a[1], pop - win_a[0])
+        if win_a[0] > win_a[1]:
+            return None, {"failure":
+                f"senate district {d+1} ({pop:,}) cannot be halved"}
+        cands = split_in_two(sub, int(round(pop / 2)), win_a, win_b,
+                             random.Random(seed + d), radius,
+                             halve_deadline, workers)
+        if not cands:
+            return None, {"failure":
+                f"could not halve senate district {d+1} ({pop:,}, {sub.n} units)"}
+        part, _ = cands[0]
+        for c in range(sub.n):
+            asg[sub.parent_index[c]] = label + (0 if c in part else 1)
+            senate_of[sub.parent_index[c]] = d
+        label += 2
+
+    # Post-pass refinement
+    remaining = halve_deadline + seconds * 0.4 - time.time()
+    if remaining > 10:
+        asg = consolidate_counties(ia, asg, k, target, mode, verbose=verbose)
+        asg = refine_plan(ia, asg, k, target, mode,
+                          min(remaining * 0.6, 120), verbose=verbose)
+
+    return asg, {"senate": sen_asg, "senate_of": senate_of,
+                 "k_senate": k_sen, "failure": None}
+
+
 def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
                  verbose=True, city_protect=False):
     """House districts two to a senate district, as art. III §35 requires.
@@ -2677,10 +2747,25 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     # house-level one does not.
     if nested and ia.n > 50_000:
         if verbose:
-            print("  city protection at senate level (nested run)")
+            print("  county-first solver (senate on hybrid county graph)")
+        asg, info = solve_county_first(
+            ia, k, target, mode, seed, min(seconds * 0.3, 60),
+            workers, radius, city_protect=True, verbose=verbose)
+        if asg is not None:
+            return asg, info
+        if verbose:
+            print("  county-first failed; falling back to senate-city-lock")
         asg, info = solve_nested(
-            ia, k, target, mode, seed, seconds, workers, radius,
+            ia, k, target, mode, seed, seconds - 65, workers, radius,
             verbose=False, city_protect=True)
+        if asg is not None:
+            info = dict(info or {})
+            info["cities_locked"] = "senate-level"
+            info["cities_released"] = []
+            info["cities_oversized"] = oversized
+            return asg, info
+        if verbose:
+            print("  nested solve failed; trying non-nested with city sweep")
         if asg is not None:
             info = dict(info or {})
             info["cities_locked"] = "senate-level"
