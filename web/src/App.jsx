@@ -30,7 +30,8 @@ const DEFAULTS = {
   precision: "precincts",
   nested: true,
   keepCitiesWhole: false,
-  buildUpward: true,
+  buildUpward: false,
+  experimental: false,
 };
 
 export default function App() {
@@ -73,7 +74,9 @@ export default function App() {
   const outlines = outlinesByUnit[shownUnit] || null;
 
   const [dark, setDark] = useState(() => {
-    try { return localStorage.getItem("idm-theme") === "dark"; } catch { return false; }
+    // Dark by default: the map is the point of the screen, and district
+    // colours read better against a dark ground than a white one.
+    try { return localStorage.getItem("idm-theme") !== "light"; } catch { return true; }
   });
 
   useEffect(() => {
@@ -196,6 +199,20 @@ export default function App() {
           </p>
         </div>
         <div className="status">
+          {/* Experimental options are hidden by default. They are research
+              switches — build_upward cannot reach a legal map on its own —
+              and a panel that offers them beside the real settings invites
+              someone to turn one on and wonder why the map broke. */}
+          <button
+            type="button"
+            className={`lab-toggle${params.experimental ? " is-on" : ""}`}
+            onClick={() => setParams((p) => ({ ...p, experimental: !p.experimental }))}
+            title={params.experimental
+              ? "Hide experimental options"
+              : "Show experimental options. These are research switches: they can produce maps that are not legal."}
+          >
+            lab
+          </button>
           <button
             type="button"
             className="theme-toggle"

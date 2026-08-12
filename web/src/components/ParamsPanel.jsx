@@ -18,7 +18,7 @@ const MODES = [
     // that repeatedly has no contiguous half near the window, and nesting
     // fails outright however many senate maps are tried.
     id: "house", label: "State House", k: 100, precision: "blocks",
-    blurb: "100 districts, two per Senate district",
+    blurb: "100 districts, two per Senate district, drawn from census blocks",
   },
 ];
 
@@ -167,23 +167,34 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
             </p>
           ) : null}
 
-          <label
-            className="check"
-            title="Builds districts from whole counties upward (like Iowa's LSA does) instead of splitting the state down. Produces far fewer county splits (~15 vs ~49) but some rural districts may be under-populated and need adjustment. Only for census block precision."
-          >
-            <input
-              type="checkbox"
-              checked={params.buildUpward}
-              onChange={(e) =>
-                setParams((p) => ({
-                  ...p,
-                  buildUpward: e.target.checked,
-                  ...(e.target.checked ? { precision: "blocks" } : {}),
-                }))
-              }
-            />
-            <span>Build from counties (fewer splits, may need adjustment)</span>
-          </label>
+          {params.experimental ? (
+            <>
+              <label
+                className="check"
+                title="Builds districts up from whole counties, the way Iowa's Legislative Services Agency does, instead of splitting the state downward. It divides far fewer counties — around 15 rather than 49 — but it does not reach a legal map on its own: roughly 25 districts end up outside the population window and would need fixing by hand. Turn it on to see how few counties a plan could divide, not to draw one you intend to use."
+              >
+                <input
+                  type="checkbox"
+                  checked={params.buildUpward}
+                  onChange={(e) =>
+                    setParams((p) => ({
+                      ...p,
+                      buildUpward: e.target.checked,
+                      ...(e.target.checked ? { precision: "blocks" } : {}),
+                    }))
+                  }
+                />
+                <span>Build from counties <em>(experimental)</em></span>
+              </label>
+              {params.buildUpward ? (
+                <p className="note note-warn">
+                  This will not produce a legal map. It divides about 15
+                  counties instead of 49, but leaves roughly 25 districts
+                  outside the population window.
+                </p>
+              ) : null}
+            </>
+          ) : null}
 
           <label
             className="check"
@@ -314,8 +325,8 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
 
       <Field
         label="Band radius"
-        hint="CP-SAT repair width"
-        tooltip="How many counties deep the exact solver can reach when fixing district boundaries. Higher is slower but more thorough. 1 is usually enough."
+        hint="how deep the exact solver reaches"
+        tooltip={`How far in from a district boundary the exact solver may redraw, counted in ${precinct ? "precincts or blocks" : "counties"}. Higher is slower but more thorough. 1 is usually enough; legislative maps use at least 2, since a seam needs a ring on either side to have anything to trade.`}
       >
         <input
           type="number"
@@ -458,7 +469,7 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
 
       <label
         className="check"
-        title="Show county names on the map. Turn off for a cleaner look."
+        title="Show county names on the map. The Aa button on the map itself hides and shows them too, without redrawing anything."
       >
         <input type="checkbox" checked={params.countyLabels} onChange={set("countyLabels")} />
         <span>Label counties on the map</span>

@@ -542,3 +542,23 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .registry-k { font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .registry-pp { font: 600 12px var(--mono); color: var(--good); }
 .registry-range { font: 500 11px var(--mono); color: var(--ink-3); }
+
+/* Experimental-options switch in the top bar. Deliberately quiet when off:
+   these are research settings and most runs should never touch them. */
+.lab-toggle {
+  font: 600 10px/1 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 5px 8px;
+  color: var(--ink-3);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lab-toggle:hover { color: var(--ink-2); border-color: var(--ink-3); }
+.lab-toggle.is-on {
+  color: var(--warn);
+  border-color: #eddcc0;
+  background: var(--warn-soft);
+}
