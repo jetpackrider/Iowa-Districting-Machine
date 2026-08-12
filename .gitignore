@@ -13,3 +13,11 @@ files/bank/
 iowa_blocks.csv
 iowa_blocks_adjacency.json
 last-run-log.txt.server
+
+# Rust build output — rebuilt by `cargo build --release`
+rust/target/
+# Scratch vite config used for screenshots
+web/vite.screenshot.config.js
+# ML caches and run outputs (regenerated; the graph export alone is 40 MB)
+ml/cache/
+ml/runs/
