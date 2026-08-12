@@ -2730,159 +2730,82 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
         if verbose:
             print(f"  {cy}: {n} internal districts [{time.time() - (deadline - seconds):.0f}s]")
 
-    # ---- Phase 2: rural districts from whole small counties ----
-    def unassigned_counties():
-        return {cy for cy in county_blocks
-                if cy not in large
-                and any(assigned[c] == -1 for c in county_blocks[cy])}
+    # ---- Phase 2: rural districts via population-aware county matching ----
+    # Instead of greedy growth from isolated seeds, find adjacent county
+    # pairs/triples whose combined population is closest to ideal. This
+    # produces well-balanced groups that need less population adjustment.
+    avail_small = {cy for cy in county_blocks if cy not in large}
+    groups = []  # list of sets of county names
 
-    def county_fully_assigned(cy):
-        return all(assigned[c] != -1 for c in county_blocks[cy])
+    # Pass 1: match pairs that sum closest to ideal
+    pair_scores = []
+    for cy_a in avail_small:
+        for nb in county_nbrs.get(cy_a, set()):
+            if nb in avail_small and cy_a < nb:
+                total = county_pop[cy_a] + county_pop[nb]
+                pair_scores.append((abs(total - ideal), cy_a, nb, total))
+    pair_scores.sort()
+    matched = set()
+    for err, cy_a, cy_b, total in pair_scores:
+        if cy_a in matched or cy_b in matched:
+            continue
+        groups.append({cy_a, cy_b})
+        matched.update([cy_a, cy_b])
 
-    while next_d < k:
-        avail = unassigned_counties()
-        if not avail:
-            break
-
-        def isolation(cy):
-            return sum(1 for nb in county_nbrs.get(cy, [])
-                       if nb in avail and not county_fully_assigned(nb))
-
-        # If the most isolated county has no available neighbours, absorb it
-        # into an adjacent existing district rather than creating an
-        # under-populated new one.
-        most_isolated = min(avail, key=lambda cy: (isolation(cy), county_pop[cy]))
-        if isolation(most_isolated) == 0 and county_pop[most_isolated] < lo:
-            # Find adjacent district with most room
-            best_d = None
-            best_pop = float('inf')
-            for c in county_blocks[most_isolated]:
-                for v in ia.adj[c]:
-                    d = assigned[v]
-                    if d != -1:
-                        dp_check = sum(ia.pop[b] for b in range(ia.n)
-                                       if assigned[b] == d)
-                        if dp_check < best_pop:
-                            best_pop = dp_check
-                            best_d = d
-            if best_d is not None:
-                for c in county_blocks[most_isolated]:
-                    if assigned[c] == -1:
-                        assigned[c] = best_d
-                if verbose:
-                    print(f"  {most_isolated} absorbed into district {best_d + 1}")
+    # Pass 2: for unmatched counties, find triples
+    for cy_a in sorted(avail_small - matched, key=lambda cy: -county_pop[cy]):
+        if cy_a in matched:
+            continue
+        best, best_err = None, float('inf')
+        for cy_b in county_nbrs.get(cy_a, set()):
+            if cy_b not in avail_small or cy_b in matched:
                 continue
-
-        seed_cy = most_isolated
-        members = list(county_blocks[seed_cy])
-        pop = county_pop[seed_cy]
-        used = {seed_cy}
-
-        while pop < lo:
-            # Find adjacent available counties (whole)
-            cands = []
-            for cy2 in used:
-                for nb in county_nbrs.get(cy2, set()):
-                    if nb in avail and nb not in used and not county_fully_assigned(nb):
-                        if nb not in cands:
-                            cands.append(nb)
-            if cands:
-                best = min(cands, key=lambda cy: abs(pop + county_pop[cy] - ideal))
-                new_pop = pop + county_pop[best]
-                if new_pop <= hi:
-                    # Whole county fits — absorb it
-                    members.extend(county_blocks[best])
-                    pop = new_pop
-                    used.add(best)
-                    avail.discard(best)
-                else:
-                    # Whole county overshoots — try partial from a LARGE county
-                    need = int(ideal - pop)
-                    large_adj = [nb for cy2 in used
-                                 for nb in county_nbrs.get(cy2, set())
-                                 if nb in large]
-                    if large_adj:
-                        import heapq as _hq2
-                        target_cy = large_adj[0]
-                        # Find seed: blocks in this district adjacent to target_cy
-                        seed_blocks = []
-                        for mc in members:
-                            if assigned[mc] == -1 or assigned[mc] == next_d:
-                                for mv in ia.adj[mc]:
-                                    if (ia.county[mv] == target_cy
-                                            and assigned[mv] != -1
-                                            and assigned[mv] != next_d):
-                                        seed_blocks.append(mv)
-                        if seed_blocks:
-                            heap = [(rng.random(), s) for s in seed_blocks]
-                            _hq2.heapify(heap)
-                            seen_p = set(seed_blocks)
-                            moved_p = 0
-                            while heap and moved_p < need:
-                                _, bc = _hq2.heappop(heap)
-                                d_from = assigned[bc]
-                                # Don't empty the source
-                                src_pop = sum(ia.pop[cc] for cc in range(ia.n)
-                                              if assigned[cc] == d_from)
-                                if src_pop - ia.pop[bc] < lo:
-                                    continue
-                                assigned[bc] = next_d
-                                moved_p += ia.pop[bc]
-                                for bv in ia.adj[bc]:
-                                    if (assigned[bv] == d_from
-                                            and ia.county[bv] == target_cy
-                                            and bv not in seen_p):
-                                        seen_p.add(bv)
-                                        _hq2.heappush(heap, (rng.random(), bv))
-                            pop += moved_p
+            for cy_c in (county_nbrs.get(cy_b, set()) | county_nbrs.get(cy_a, set())):
+                if (cy_c not in avail_small or cy_c in matched
+                        or cy_c == cy_b or cy_c == cy_a):
+                    continue
+                if cy_c not in county_nbrs.get(cy_a, set()) | county_nbrs.get(cy_b, set()):
+                    continue
+                total = county_pop[cy_a] + county_pop[cy_b] + county_pop[cy_c]
+                err = abs(total - ideal)
+                if err < best_err:
+                    best_err = err
+                    best = {cy_a, cy_b, cy_c}
+        if best:
+            groups.append(best)
+            matched.update(best)
+        else:
+            # Try pairing with any remaining unmatched neighbor
+            for nb in county_nbrs.get(cy_a, set()):
+                if nb in avail_small and nb not in matched:
+                    groups.append({cy_a, nb})
+                    matched.update([cy_a, nb])
                     break
-            else:
-                # No whole counties left — try partial from adjacent large county
-                need = int(ideal - pop)
-                large_adj = [nb for cy2 in used
-                             for nb in county_nbrs.get(cy2, set())
-                             if nb in large]
-                if large_adj:
-                    import heapq as _hq3
-                    target_cy = large_adj[0]
-                    seed_blocks = []
-                    for mc in members:
-                        if assigned[mc] == -1 or assigned[mc] == next_d:
-                            for mv in ia.adj[mc]:
-                                if (ia.county[mv] == target_cy
-                                        and assigned[mv] != -1
-                                        and assigned[mv] != next_d):
-                                    seed_blocks.append(mv)
-                    if seed_blocks:
-                        heap = [(rng.random(), s) for s in seed_blocks]
-                        _hq3.heapify(heap)
-                        seen_p = set(seed_blocks)
-                        moved_p = 0
-                        while heap and moved_p < need:
-                            _, bc = _hq3.heappop(heap)
-                            d_from = assigned[bc]
-                            src_pop = sum(ia.pop[cc] for cc in range(ia.n)
-                                          if assigned[cc] == d_from)
-                            if src_pop - ia.pop[bc] < lo:
-                                continue
-                            assigned[bc] = next_d
-                            moved_p += ia.pop[bc]
-                            for bv in ia.adj[bc]:
-                                if (assigned[bv] == d_from
-                                        and ia.county[bv] == target_cy
-                                        and bv not in seen_p):
-                                    seen_p.add(bv)
-                                    _hq3.heappush(heap, (rng.random(), bv))
-                        pop += moved_p
+
+    # Pass 3: leftovers absorbed into adjacent groups
+    for cy in sorted(avail_small - matched, key=lambda cy: -county_pop[cy]):
+        for g in groups:
+            if any(nb in g for nb in county_nbrs.get(cy, set())):
+                g.add(cy)
+                matched.add(cy)
+                break
+        if cy not in matched:
+            # Force into any adjacent group
+            for g in groups:
+                g.add(cy)
+                matched.add(cy)
                 break
 
-        for c in members:
-            if assigned[c] == -1:
-                assigned[c] = next_d
-        next_d += 1
+    # Assign each group to a district
+    for g in groups:
+        for cy in g:
+            for c in county_blocks[cy]:
+                if assigned[c] == -1:
+                    assigned[c] = next_d
+        pop = sum(county_pop[cy] for cy in g)
         if verbose:
-            cys = ", ".join(sorted(used))
-            print(f"  district {next_d}: {cys} ({pop:,}) [{time.time() - (deadline - seconds):.0f}s]")
+            print(f"  district {next_d + 1}: {', '.join(sorted(g))} ({pop:,})")
+        next_d += 1
 
     # ---- Phase 3: sweep up leftover blocks ----
     for c in range(ia.n):
