@@ -134,6 +134,22 @@ impl Plan {
             + self.sq_deviation(lo, hi) / 1000
     }
 
+    /// The score split into (districts outside, everything else).
+    ///
+    /// The annealer needs these apart. Comparing whole scores makes one
+    /// district crossing the window boundary worth a billion, so no uphill
+    /// move is ever within a plausible temperature and the anneal degenerates
+    /// into the hill-climber it was supposed to escape. Keeping the tiers
+    /// separate lets it wander freely among plans that are equally legal
+    /// while still refusing to make the map less legal.
+    #[inline]
+    pub fn score_parts(&self, lo: i64, hi: i64, split_weight: i64) -> (usize, i64) {
+        (
+            self.outside(lo, hi),
+            self.split_counties as i64 * split_weight + self.sq_deviation(lo, hi) / 1000,
+        )
+    }
+
     pub fn all_connected(&self, g: &Graph) -> bool {
         let mut buf = vec![false; g.n];
         for d in 0..self.k {

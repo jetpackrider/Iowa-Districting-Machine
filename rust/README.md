@@ -37,3 +37,36 @@ district far outside and thirty barely outside, and squared deviation actively
 prefers the latter — it took a plan from 33 districts outside to 99 while its
 own score improved. Squared deviation survives as the tie-break, ranking plans
 that have the same number outside by how close the stragglers are.
+
+## The two moves
+
+`refine` moves one unit at a time to whichever adjacent district improves the
+objective, and stops when nothing does. Fast, and enough to tidy a seam.
+
+`transfer_chunk` moves a whole run of blocks from one district to a neighbour
+in a single judged step. This exists because a census block averages eighteen
+people, so a district ten thousand short needs hundreds of coordinated moves
+to be fixed and every intermediate state is worse than the last. Neither a
+hill-climber nor an annealer will walk that path. Making the transfer one move
+means it is judged on where it lands rather than on its first step, which took
+a plan from 33 districts outside the window to 25.
+
+The chunk grows through already-divided counties before reaching into whole
+ones. Taking whatever was nearest instead cost eleven extra county splits to
+close the same gap.
+
+## Tuning
+
+`--split-weight` is the dial, in the same units as the leading term
+(1,000,000,000 per district outside the window). So a weight of 500,000,000
+says one district brought inside the window is worth two counties divided.
+Measured from the same start (25 splits, 33 outside), 16 attempts each:
+
+    weight          splits   outside
+    2,000,000,000       25        32
+    1,000,000,000       29        28
+      500,000,000       29        28
+      200,000,000       39        25
+
+Monotonic, which is what makes it usable: pick the point on the curve you want
+rather than hoping one setting suits everyone.

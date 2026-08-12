@@ -15,7 +15,7 @@ mod search;
 use graph::Graph;
 use plan::Plan;
 use rayon::prelude::*;
-use search::{anneal, refine, Rng};
+use search::{anneal, refine, transfer_chunk, Rng};
 
 fn arg(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -60,32 +60,23 @@ fn main() -> std::io::Result<()> {
             let mut rng = Rng::new(0x9E3779B97F4A7C15 ^ (a as u64 + 1));
             let start = &starts[a % starts.len()];
             let mut p = Plan::new(&g, start.clone(), k);
-            if a == 0 {
-                eprintln!(
-                    "  attempt 0 start: score {} (dev {}, outside {}, splits {})",
-                    p.score(lo, hi, split_weight),
-                    p.deviation(lo, hi),
-                    p.outside(lo, hi),
-                    p.split_counties
-                );
-            }
 
             // Every attempt after the first perturbs before descending, so
             // the parallelism explores rather than repeating one answer.
             if a > 0 {
                 anneal(&g, &mut p, lo, hi, split_weight, anneal_iters, &mut rng);
             }
-            let moves = refine(&g, &mut p, lo, hi, split_weight, 40, &mut rng);
-            if a == 0 {
-                eprintln!(
-                    "  attempt 0 after refine: score {} (dev {}, outside {}, splits {}), {} moves",
-                    p.score(lo, hi, split_weight),
-                    p.deviation(lo, hi),
-                    p.outside(lo, hi),
-                    p.split_counties,
-                    moves
-                );
+            // Alternate: shift a whole chunk into the neediest district, then
+            // let single moves tidy the seam it left. Chunk transfers close
+            // the ten-thousand-person gaps that single moves cannot reach;
+            // refine cleans up after each one.
+            for _ in 0..60 {
+                if !transfer_chunk(&g, &mut p, lo, hi, split_weight, &mut rng) {
+                    break;
+                }
+                refine(&g, &mut p, lo, hi, split_weight, 3, &mut rng);
             }
+            refine(&g, &mut p, lo, hi, split_weight, 40, &mut rng);
 
             let score = p.score(lo, hi, split_weight);
             (score, p.outside(lo, hi), p.split_counties, p.range(), p.asg.clone())
