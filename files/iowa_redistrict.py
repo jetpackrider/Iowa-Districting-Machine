@@ -2897,12 +2897,94 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
             # No assigned neighbour — assign to district 0
             assigned[c] = 0
 
+    # ---- Phase 4: auto-fill from large counties ----
+    # For each under-populated district, grow into the nearest LARGE county
+    # (already split, so zero new county splits). Track populations
+    # incrementally so each block transfer is O(1). Only districts with no
+    # reachable large county are left for human input.
+    import heapq as _hq4
+    must_split = {cy for cy, p in county_pop.items() if p > hi}
+
+    # Precompute: for each district, which large counties border it
+    d_large = {}  # district -> set of adjacent large counties
+    for c in range(ia.n):
+        cy = ia.county[c]
+        if cy not in must_split:
+            continue
+        d = assigned[c]
+        for v in ia.adj[c]:
+            d2 = assigned[v]
+            if d2 != d:
+                d_large.setdefault(d2, set()).add(cy)
+
+    for pass_num in range(3):  # multiple passes: fixing one may free up another
+        dp = [0] * k
+        for c in range(ia.n):
+            dp[assigned[c]] += ia.pop[c]
+        fixed = False
+        for d_u in range(k):
+            if dp[d_u] >= lo:
+                continue
+            need = int(ideal - dp[d_u])
+            # Which large counties border this district?
+            adj_large = d_large.get(d_u, set())
+            if not adj_large:
+                # Check block-level adjacency directly
+                for c in range(ia.n):
+                    if assigned[c] == d_u:
+                        for v in ia.adj[c]:
+                            if ia.county[v] in must_split and assigned[v] != d_u:
+                                adj_large.add(ia.county[v])
+                d_large[d_u] = adj_large
+            if not adj_large:
+                continue  # no large county — will be flagged as stuck
+
+            # Pick the large county with the most excess blocks
+            best_cy = None
+            best_excess = 0
+            for cy in adj_large:
+                # Total pop of this county's blocks NOT in d_u
+                cy_pop = sum(ia.pop[c] for c in range(ia.n)
+                             if ia.county[c] == cy and assigned[c] != d_u)
+                if cy_pop > best_excess:
+                    best_excess = cy_pop
+                    best_cy = cy
+            if best_cy is None:
+                continue
+
+            # Grow from d_u's boundary into best_cy's blocks
+            frontier = []
+            for c in range(ia.n):
+                if assigned[c] == d_u:
+                    for v in ia.adj[c]:
+                        if ia.county[v] == best_cy and assigned[v] != d_u:
+                            frontier.append(v)
+            if not frontier:
+                continue
+
+            heap = [(rng.random(), v) for v in frontier]
+            _hq4.heapify(heap)
+            seen = set(frontier)
+            moved = 0
+            while heap and moved < need:
+                _, c = _hq4.heappop(heap)
+                d_from = assigned[c]
+                if dp[d_from] - ia.pop[c] < lo:
+                    continue
+                assigned[c] = d_u
+                dp[d_from] -= ia.pop[c]
+                dp[d_u] += ia.pop[c]
+                moved += ia.pop[c]
+                for v in ia.adj[c]:
+                    if ia.county[v] == best_cy and v not in seen and assigned[v] != d_u:
+                        seen.add(v)
+                        _hq4.heappush(heap, (rng.random(), v))
+            if moved > 0:
+                fixed = True
+        if not fixed:
+            break
+
     # ---- Report ----
-    # Phase 4 (auto-fix) is deliberately omitted. It creates more splits than
-    # it fixes because population transfers cross small-county boundaries.
-    # The 2-5 under-populated districts are left for human input — the human
-    # can see which large county to extend into, which the algorithm can't
-    # determine without crossing small counties.
     stuck = []
     dp = [0] * k
     for c in range(ia.n):
@@ -2923,7 +3005,8 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
               f"{ns} county splits, contiguous {plan.all_ok()}")
         if stuck:
             print(f"  {len(stuck)} district(s) need human input: "
-                  + ", ".join(f"d{d+1} ({dp[d]:,})" for d in stuck))
+                  + ", ".join(f"d{d+1} ({dp[d]:,})" for d in stuck[:8])
+                  + ("..." if len(stuck) > 8 else ""))
 
     return assigned, {"failure": None,
                       "method": "build_upward",
