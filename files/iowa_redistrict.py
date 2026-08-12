@@ -2738,39 +2738,39 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
         if n < 1:
             remainder_blocks[cy] = list(blocks)
             continue
-        sub = ia.subgraph(blocks)
-        # n internal districts plus one remainder part. Asking bisection for
-        # n+1 parts of a county holding n*ideal + leftover gives parts near
-        # ideal; the smallest becomes the remainder and spills outward.
-        parts = n + 1 if county_pop[cy] - n * ideal > ideal * 0.15 else n
-        asg, info = solve_by_bisection(
-            sub, parts, max(target, int(county_pop[cy] * 0.02)), mode,
-            rng.randrange(2**31), min(60, deadline - time.time()),
-            workers, radius, verbose=False, _refine=False)
-        if asg is None:
-            if verbose:
-                print(f"  {cy}: internal split failed, leaving whole")
-            remainder_blocks[cy] = list(blocks)
-            continue
-        # Keep the n parts closest to ideal; the rest becomes remainder.
-        part_pop = {}
-        for c in range(sub.n):
-            part_pop[asg[c]] = part_pop.get(asg[c], 0) + sub.pop[c]
-        keep = sorted(part_pop, key=lambda d: abs(part_pop[d] - ideal))[:n]
-        keep_set = set(keep)
-        relabel = {d: i for i, d in enumerate(keep)}
-        spill = []
-        for c in range(sub.n):
-            if asg[c] in keep_set:
-                assigned[sub.parent_index[c]] = next_d + relabel[asg[c]]
-            else:
-                spill.append(sub.parent_index[c])
-        next_d += n
+        # Carve n districts of EXACTLY ideal, one at a time, and let whatever
+        # is left be the remainder. Asking bisection for n+1 equal parts does
+        # not work: a county holding n*ideal + leftover splits into n+1 parts
+        # of (n*ideal + leftover)/(n+1), so Polk came out as 16 districts of
+        # 30,775 -- every one illegal -- instead of 15 of 31,904 plus a spill.
+        pool = set(blocks)
+        made = 0
+        for _ in range(n):
+            if not pool:
+                break
+            psub = ia.subgraph(sorted(pool))
+            if psub.total < ideal:
+                break
+            # Peel one ideal-sized piece off the edge of what is left.
+            got = _grow_part(psub, int(round(ideal)), rng, want=1)
+            if not got:
+                break
+            part_local, (ppop, _clen) = got[0]
+            piece = {psub.parent_index[c] for c in part_local}
+            rest = pool - piece
+            if rest and not ia.connected(rest):
+                break
+            for c in piece:
+                assigned[c] = next_d + made
+            pool = rest
+            made += 1
+        next_d += made
+        spill = sorted(pool)
         if spill:
             remainder_blocks[cy] = spill
         if verbose:
             spill_pop = sum(ia.pop[c] for c in spill)
-            print(f"  {cy}: {n} internal districts"
+            print(f"  {cy}: {made} internal districts"
                   + (f", {spill_pop:,} people spill outward" if spill else "")
                   + f" [{time.time() - (deadline - seconds):.0f}s]")
 
@@ -2902,7 +2902,12 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
     # Iterate until nothing moves. Filling one district frees population for
     # the next, and shedding an over-full one gives its neighbour room, so the
     # two passes feed each other and a fixed number of rounds stops early.
-    for pass_num in range(40):
+    # Only a couple of rounds here. These greedy fills were the whole fix
+    # before the flow existed; now they run just far enough to take the
+    # obvious free moves, and the flow below settles the rest globally.
+    # Letting them run to convergence lets them make grabby local choices
+    # that the flow then has to work around.
+    for pass_num in range(2):
         dp = [0] * k
         for c in range(ia.n):
             dp[assigned[c]] += ia.pop[c]
@@ -3013,72 +3018,6 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
         if not fixed:
             break
 
-    # Last resort: districts still short with no large county to draw on are
-    # surrounded entirely by other rural districts. Take from the fattest
-    # neighbour along the shared border. This does split a small county, so
-    # it runs only after the free moves above are exhausted, and only for
-    # districts that would otherwise be left illegal.
-    for _ in range(60):
-        dp = [0] * k
-        for c in range(ia.n):
-            dp[assigned[c]] += ia.pop[c]
-        needy = [d for d in range(k) if dp[d] < lo]
-        if not needy:
-            break
-        moved_any = False
-        for d_u in sorted(needy, key=lambda d: dp[d]):
-            need = int(ideal - dp[d_u])
-            frontier = []
-            for c in range(ia.n):
-                if assigned[c] == d_u:
-                    for v in ia.adj[c]:
-                        if assigned[v] != d_u and dp[assigned[v]] - ia.pop[v] >= lo:
-                            frontier.append(v)
-            if not frontier:
-                continue
-            # Pick ONE county to draw from and take a connected run out of
-            # it. Spreading the deficit over several counties splits several
-            # counties; concentrating it splits one. Counties already split
-            # cost nothing extra and are tried first.
-            by_county = {}
-            for v in frontier:
-                by_county.setdefault(ia.county[v], []).append(v)
-
-            def county_cost(cy):
-                blocks = by_county[cy]
-                spare = max(dp[assigned[v]] - lo for v in blocks)
-                return (0 if cy in must_split else 1, -spare)
-
-            got = 0
-            for cy in sorted(by_county, key=county_cost):
-                if got >= need:
-                    break
-                heap = [(rng.random(), v) for v in by_county[cy]]
-                _hq4.heapify(heap)
-                seen = set(by_county[cy])
-                while heap and got < need:
-                    _, c = _hq4.heappop(heap)
-                    d_from = assigned[c]
-                    if d_from == d_u or dp[d_from] - ia.pop[c] < lo:
-                        continue
-                    if dp[d_u] + ia.pop[c] > hi:
-                        break
-                    assigned[c] = d_u
-                    dp[d_from] -= ia.pop[c]
-                    dp[d_u] += ia.pop[c]
-                    got += ia.pop[c]
-                    for v in ia.adj[c]:
-                        if (assigned[v] == d_from and ia.county[v] == cy
-                                and v not in seen):
-                            seen.add(v)
-                            _hq4.heappush(heap, (rng.random(), v))
-                if got > 0:
-                    must_split.add(cy)   # now split; further takes are free
-            if got > 0:
-                moved_any = True
-        if not moved_any:
-            break
-
     # Ensure exactly k non-empty districts
     non_empty = len(set(assigned[c] for c in range(ia.n) if assigned[c] != -1))
     while non_empty < k:
@@ -3119,6 +3058,158 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
             next_label += 1
     for c in range(ia.n):
         assigned[c] = label_map.get(assigned[c], 0)
+
+    # ---- Phase 5: route the surplus by min-cost flow ----
+    #
+    # What is left is a transport problem, and solving it one district at a
+    # time is why every greedy attempt overshot on splits. Some districts hold
+    # more than ideal, others less, and the two sets are rarely adjacent — the
+    # surplus has to travel across the state. A greedy fix takes from whoever
+    # is nearest and splits a county to do it; it cannot see that routing the
+    # same people one district further along would have cost nothing.
+    #
+    # So state it globally. One node per district, supply = pop - ideal, and an
+    # arc wherever two districts touch. The cost of an arc is what pushing
+    # people along it does to the split count:
+    #
+    #   0   the districts already share a county that is already split
+    #   1   they share a county that is whole (moving here splits it)
+    #   4   they share no county at all, so the receiving district would have
+    #       to reach into a county it has no presence in
+    #
+    # Min-cost flow then answers, in one solve, which districts should send how
+    # much to which neighbours so that everyone lands in the window and the
+    # fewest counties get cut. Only then are blocks moved, in the amounts the
+    # flow prescribes.
+    try:
+        from ortools.graph.python import min_cost_flow as _mcf
+    except ImportError:
+        _mcf = None
+
+    if _mcf is not None:
+        dp = [0] * k
+        for c in range(ia.n):
+            dp[assigned[c]] += ia.pop[c]
+
+        # Which counties each district holds, and which are already split.
+        d_counties = [set() for _ in range(k)]
+        cy_districts = {}
+        for c in range(ia.n):
+            d_counties[assigned[c]].add(ia.county[c])
+            cy_districts.setdefault(ia.county[c], set()).add(assigned[c])
+        split_now = {cy for cy, ds in cy_districts.items() if len(ds) > 1}
+
+        # District adjacency, and the counties along each shared border.
+        border_counties = {}
+        for (u, v) in ia.blen:
+            du, dv = assigned[u], assigned[v]
+            if du == dv:
+                continue
+            key = (du, dv) if du < dv else (dv, du)
+            border_counties.setdefault(key, set()).update(
+                (ia.county[u], ia.county[v]))
+
+        def arc_cost(da, db):
+            shared = d_counties[da] & d_counties[db]
+            if not shared:
+                return 4
+            return 0 if any(cy in split_now for cy in shared) else 1
+
+        solver = _mcf.SimpleMinCostFlow()
+        arc_of = {}
+        for (da, db), _cys in border_counties.items():
+            cost = arc_cost(da, db)
+            cap = int(ia.total)          # effectively uncapped
+            arc_of[(da, db)] = solver.add_arc_with_capacity_and_unit_cost(
+                da, db, cap, cost)
+            arc_of[(db, da)] = solver.add_arc_with_capacity_and_unit_cost(
+                db, da, cap, cost)
+
+        # Supplies must sum to zero, so the rounding slack goes on one node.
+        supply = [int(dp[d] - round(ideal)) for d in range(k)]
+        drift = sum(supply)
+        supply[max(range(k), key=lambda d: supply[d])] -= drift
+        for d in range(k):
+            solver.set_node_supply(d, supply[d])
+
+        if solver.solve() == solver.OPTIMAL:
+            # Realise the flow: for each arc carrying people, move that many
+            # from the giver to the taker along their shared border.
+            shipments = []
+            for (da, db), arc in arc_of.items():
+                amt = solver.flow(arc)
+                if amt > 0:
+                    shipments.append((arc_cost(da, db), -amt, da, db))
+            shipments.sort()          # free arcs first, largest first
+
+            for _cost, negamt, d_from, d_to in shipments:
+                amt = -negamt
+                # Prefer blocks in counties both districts already hold, and
+                # among those the ones already split — that is the free path
+                # the flow was routed along.
+                shared = d_counties[d_from] & d_counties[d_to]
+                frontier = [c for c in range(ia.n)
+                            if assigned[c] == d_from
+                            and any(assigned[v] == d_to for v in ia.adj[c])]
+                if not frontier:
+                    continue
+                # Only draw from counties this shipment can cross for free —
+                # ones already split, or ones both districts already hold.
+                # Without this the realisation wanders into whole counties and
+                # undoes the very splits the flow was routed to avoid.
+                # Hard rule, not a preference: a shipment may only cross a
+                # county that is already split, or one both districts already
+                # hold. Measured, the difference is stark — allowing anything
+                # else took the map from 22 splits to 62 while fixing only
+                # eleven districts' population. Splits are the thing this
+                # whole approach exists to protect.
+                frontier = [c for c in frontier
+                            if ia.county[c] in split_now or ia.county[c] in shared]
+                if not frontier:
+                    continue
+                frontier.sort(key=lambda c: (
+                    0 if ia.county[c] in split_now else 1,
+                    0 if ia.county[c] in shared else 1))
+                # Take the biggest blocks first so the shipment closes in few
+                # moves, then fall back to smaller ones to land on the number.
+                # Skipping a block that would overshoot, rather than stopping,
+                # matters: one oversized block near the front used to abandon
+                # the rest of a shipment the flow had already committed to.
+                heap = [(-ia.pop[c], rng.random(), c) for c in frontier]
+                _hq4.heapify(heap)
+                seen = set(frontier)
+                sent = 0
+                while heap and sent < amt:
+                    _, _, c = _hq4.heappop(heap)
+                    if assigned[c] != d_from:
+                        continue
+                    if dp[d_from] - ia.pop[c] < lo:
+                        continue
+                    if dp[d_to] + ia.pop[c] > hi:
+                        continue
+                    if sent + ia.pop[c] > amt + 200:
+                        continue
+                    assigned[c] = d_to
+                    dp[d_from] -= ia.pop[c]
+                    dp[d_to] += ia.pop[c]
+                    sent += ia.pop[c]
+                    cy = ia.county[c]
+                    if cy in cy_districts:
+                        cy_districts[cy].add(d_to)
+                        if len(cy_districts[cy]) > 1:
+                            split_now.add(cy)
+                    d_counties[d_to].add(cy)
+                    for v in ia.adj[c]:
+                        if assigned[v] == d_from and v not in seen:
+                            seen.add(v)
+                            _hq4.heappush(heap, (-ia.pop[v], rng.random(), v))
+            if verbose:
+                dp2 = [0] * k
+                for c in range(ia.n):
+                    dp2[assigned[c]] += ia.pop[c]
+                out = sum(1 for d in dp2 if d < lo or d > hi)
+                print(f"  flow: {len(shipments)} shipments, "
+                      f"{out} district(s) still outside the window")
 
     # ---- Report ----
     stuck = []
