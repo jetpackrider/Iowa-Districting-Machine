@@ -2714,98 +2714,154 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
     next_d = 0
 
     # ---- Phase 1: internal districts inside large counties ----
+    # Carve floor(pop / ideal) districts of EXACTLY ideal out of each large
+    # county, and leave the remainder unassigned as a border region.
+    #
+    # Using round() instead of floor() is what made every earlier attempt
+    # fail. round() forces the county's whole population into its own
+    # districts, so Polk's 492,401 becomes 15 districts of 32,827 — each
+    # 900 people over the legal ceiling — while the rural districts starve.
+    # floor() leaves Polk 13,846 people over, and those spill outward to
+    # join an adjacent rural group. Statewide the leftovers total 209,661,
+    # which is exactly what the remaining districts are short: the pool for
+    # the non-internal districts comes to 31,903.7 per district against an
+    # ideal of 31,903.7.
+    #
+    # The remainder region is the outer ring of the county, so a district
+    # built from it plus a neighbouring county splits only the large county,
+    # which is split regardless.
     large = {cy for cy, p in county_pop.items() if p > hi}
+    remainder_blocks = {}   # county -> blocks left over after internal carve
     for cy in sorted(large, key=lambda c: -county_pop[c]):
-        n = max(1, round(county_pop[cy] / ideal))
+        n = int(county_pop[cy] // ideal)
         blocks = county_blocks[cy]
+        if n < 1:
+            remainder_blocks[cy] = list(blocks)
+            continue
         sub = ia.subgraph(blocks)
+        # n internal districts plus one remainder part. Asking bisection for
+        # n+1 parts of a county holding n*ideal + leftover gives parts near
+        # ideal; the smallest becomes the remainder and spills outward.
+        parts = n + 1 if county_pop[cy] - n * ideal > ideal * 0.15 else n
         asg, info = solve_by_bisection(
-            sub, n, max(target, int(county_pop[cy] * 0.03)), mode,
+            sub, parts, max(target, int(county_pop[cy] * 0.02)), mode,
             rng.randrange(2**31), min(60, deadline - time.time()),
             workers, radius, verbose=False, _refine=False)
         if asg is None:
             if verbose:
                 print(f"  {cy}: internal split failed, leaving whole")
+            remainder_blocks[cy] = list(blocks)
             continue
+        # Keep the n parts closest to ideal; the rest becomes remainder.
+        part_pop = {}
         for c in range(sub.n):
-            assigned[sub.parent_index[c]] = next_d + asg[c]
+            part_pop[asg[c]] = part_pop.get(asg[c], 0) + sub.pop[c]
+        keep = sorted(part_pop, key=lambda d: abs(part_pop[d] - ideal))[:n]
+        keep_set = set(keep)
+        relabel = {d: i for i, d in enumerate(keep)}
+        spill = []
+        for c in range(sub.n):
+            if asg[c] in keep_set:
+                assigned[sub.parent_index[c]] = next_d + relabel[asg[c]]
+            else:
+                spill.append(sub.parent_index[c])
         next_d += n
+        if spill:
+            remainder_blocks[cy] = spill
         if verbose:
-            print(f"  {cy}: {n} internal districts [{time.time() - (deadline - seconds):.0f}s]")
+            spill_pop = sum(ia.pop[c] for c in spill)
+            print(f"  {cy}: {n} internal districts"
+                  + (f", {spill_pop:,} people spill outward" if spill else "")
+                  + f" [{time.time() - (deadline - seconds):.0f}s]")
 
-    # ---- Phase 2: rural districts via population-aware county matching ----
-    # Instead of greedy growth from isolated seeds, find adjacent county
-    # pairs/triples whose combined population is closest to ideal. This
-    # produces well-balanced groups that need less population adjustment.
-    avail_small = {cy for cy in county_blocks if cy not in large}
-    groups = []  # list of sets of county names
+    # ---- Phase 2: rural districts via population-aware unit matching ----
+    # The units being grouped are whole small counties AND the leftover rings
+    # of large counties. Including the leftovers is what closes the population
+    # gap: they hold 209,661 people, which is exactly what the rural districts
+    # are short. A group of one leftover plus one small county splits only the
+    # large county, which was split anyway.
+    #
+    # From here on "unit" means either a small county name or the string
+    # "<county> (rest)" standing for that county's leftover ring.
+    unit_pop = {}
+    unit_blocks = {}
+    for cy in county_blocks:
+        if cy not in large:
+            unit_pop[cy] = county_pop[cy]
+            unit_blocks[cy] = county_blocks[cy]
+    for cy, blocks in remainder_blocks.items():
+        if not blocks:
+            continue
+        name = f"{cy} (rest)"
+        unit_pop[name] = sum(ia.pop[c] for c in blocks)
+        unit_blocks[name] = blocks
 
-    # Pass 1: match pairs that sum closest to ideal
-    pair_scores = []
-    for cy_a in avail_small:
-        for nb in county_nbrs.get(cy_a, set()):
-            if nb in avail_small and cy_a < nb:
-                total = county_pop[cy_a] + county_pop[nb]
-                pair_scores.append((abs(total - ideal), cy_a, nb, total))
-    pair_scores.sort()
+    # Adjacency between units, from block borders.
+    unit_of = {}
+    for name, blocks in unit_blocks.items():
+        for c in blocks:
+            unit_of[c] = name
+    unit_nbrs = {}
+    for (u, v) in ia.blen:
+        a, b = unit_of.get(u), unit_of.get(v)
+        if a and b and a != b:
+            unit_nbrs.setdefault(a, set()).add(b)
+            unit_nbrs.setdefault(b, set()).add(a)
+
+    # Grow groups toward ideal instead of matching fixed-size pairs. The
+    # units now vary from a 400-person leftover ring to a 52,000-person
+    # county, so a pair-matcher cannot balance them; a group takes whatever
+    # number of neighbours it needs to reach the window and then stops.
+    #
+    # Seeding from the most constrained unit (fewest free neighbours) first
+    # keeps isolated corners of the state from being stranded at the end.
+    n_groups = k - next_d
+    groups = []
     matched = set()
-    for err, cy_a, cy_b, total in pair_scores:
-        if cy_a in matched or cy_b in matched:
-            continue
-        groups.append({cy_a, cy_b})
-        matched.update([cy_a, cy_b])
+    for _ in range(max(1, n_groups)):
+        free = set(unit_pop) - matched
+        if not free:
+            break
 
-    # Pass 2: for unmatched counties, find triples
-    for cy_a in sorted(avail_small - matched, key=lambda cy: -county_pop[cy]):
-        if cy_a in matched:
-            continue
-        best, best_err = None, float('inf')
-        for cy_b in county_nbrs.get(cy_a, set()):
-            if cy_b not in avail_small or cy_b in matched:
-                continue
-            for cy_c in (county_nbrs.get(cy_b, set()) | county_nbrs.get(cy_a, set())):
-                if (cy_c not in avail_small or cy_c in matched
-                        or cy_c == cy_b or cy_c == cy_a):
-                    continue
-                if cy_c not in county_nbrs.get(cy_a, set()) | county_nbrs.get(cy_b, set()):
-                    continue
-                total = county_pop[cy_a] + county_pop[cy_b] + county_pop[cy_c]
-                err = abs(total - ideal)
-                if err < best_err:
-                    best_err = err
-                    best = {cy_a, cy_b, cy_c}
-        if best:
-            groups.append(best)
-            matched.update(best)
-        else:
-            # Try pairing with any remaining unmatched neighbor
-            for nb in county_nbrs.get(cy_a, set()):
-                if nb in avail_small and nb not in matched:
-                    groups.append({cy_a, nb})
-                    matched.update([cy_a, nb])
-                    break
+        def free_degree(u):
+            return sum(1 for nb in unit_nbrs.get(u, ()) if nb in free)
 
-    # Pass 3: leftovers absorbed into adjacent groups
-    for cy in sorted(avail_small - matched, key=lambda cy: -county_pop[cy]):
-        for g in groups:
-            if any(nb in g for nb in county_nbrs.get(cy, set())):
-                g.add(cy)
-                matched.add(cy)
+        seed = min(free, key=lambda u: (free_degree(u), -unit_pop[u]))
+        g = {seed}
+        pop = unit_pop[seed]
+        while pop < lo:
+            cands = {nb for u in g for nb in unit_nbrs.get(u, ())
+                     if nb in free and nb not in g}
+            if not cands:
                 break
-        if cy not in matched:
-            # Force into any adjacent group
-            for g in groups:
-                g.add(cy)
-                matched.add(cy)
+            # Prefer the neighbour that lands the group closest to ideal,
+            # without overshooting the ceiling when we are already legal.
+            best = min(cands, key=lambda u: abs(pop + unit_pop[u] - ideal))
+            if pop >= lo and pop + unit_pop[best] > hi:
                 break
+            g.add(best)
+            pop += unit_pop[best]
+        groups.append(g)
+        matched |= g
+
+    # Anything still unmatched joins an adjacent group.
+    for u in sorted(set(unit_pop) - matched, key=lambda u: -unit_pop[u]):
+        placed = False
+        for g in sorted(groups, key=lambda g: sum(unit_pop[x] for x in g)):
+            if any(nb in g for nb in unit_nbrs.get(u, ())):
+                g.add(u)
+                placed = True
+                break
+        if not placed and groups:
+            min(groups, key=lambda g: sum(unit_pop[x] for x in g)).add(u)
 
     # Assign each group to a district
     for g in groups:
         for cy in g:
-            for c in county_blocks[cy]:
+            for c in unit_blocks[cy]:
                 if assigned[c] == -1:
                     assigned[c] = next_d
-        pop = sum(county_pop[cy] for cy in g)
+        pop = sum(unit_pop[cy] for cy in g)
         if verbose:
             print(f"  district {next_d + 1}: {', '.join(sorted(g))} ({pop:,})")
         next_d += 1
@@ -2843,7 +2899,10 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
             if d2 != d:
                 d_large.setdefault(d2, set()).add(cy)
 
-    for pass_num in range(3):  # multiple passes: fixing one may free up another
+    # Iterate until nothing moves. Filling one district frees population for
+    # the next, and shedding an over-full one gives its neighbour room, so the
+    # two passes feed each other and a fixed number of rounds stops early.
+    for pass_num in range(40):
         dp = [0] * k
         for c in range(ia.n):
             dp[assigned[c]] += ia.pop[c]
@@ -2907,7 +2966,117 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
                         _hq4.heappush(heap, (rng.random(), v))
             if moved > 0:
                 fixed = True
+
+        # Shed overshoot the same way. A group that grew past the ceiling
+        # gives blocks back to a neighbouring district inside a large county
+        # — the county is split regardless, so this costs no new split. This
+        # is the mirror of the fill above and is what lets Phase 2 grow
+        # greedily without having to land the window exactly.
+        for d_o in range(k):
+            if dp[d_o] <= hi:
+                continue
+            excess = int(dp[d_o] - ideal)
+            frontier = []
+            for c in range(ia.n):
+                if assigned[c] != d_o or ia.county[c] not in must_split:
+                    continue
+                if any(assigned[v] != d_o for v in ia.adj[c]):
+                    frontier.append(c)
+            if not frontier:
+                continue
+            heap = [(rng.random(), c) for c in frontier]
+            _hq4.heapify(heap)
+            seen = set(frontier)
+            shed = 0
+            while heap and shed < excess:
+                _, c = _hq4.heappop(heap)
+                # Give it to the neediest neighbouring district
+                takers = sorted({assigned[v] for v in ia.adj[c]
+                                 if assigned[v] != d_o}, key=lambda d: dp[d])
+                if not takers:
+                    continue
+                d_t = takers[0]
+                if dp[d_t] + ia.pop[c] > hi or dp[d_o] - ia.pop[c] < lo:
+                    continue
+                assigned[c] = d_t
+                dp[d_o] -= ia.pop[c]
+                dp[d_t] += ia.pop[c]
+                shed += ia.pop[c]
+                for v in ia.adj[c]:
+                    if (assigned[v] == d_o and ia.county[v] in must_split
+                            and v not in seen):
+                        seen.add(v)
+                        _hq4.heappush(heap, (rng.random(), v))
+            if shed > 0:
+                fixed = True
+
         if not fixed:
+            break
+
+    # Last resort: districts still short with no large county to draw on are
+    # surrounded entirely by other rural districts. Take from the fattest
+    # neighbour along the shared border. This does split a small county, so
+    # it runs only after the free moves above are exhausted, and only for
+    # districts that would otherwise be left illegal.
+    for _ in range(60):
+        dp = [0] * k
+        for c in range(ia.n):
+            dp[assigned[c]] += ia.pop[c]
+        needy = [d for d in range(k) if dp[d] < lo]
+        if not needy:
+            break
+        moved_any = False
+        for d_u in sorted(needy, key=lambda d: dp[d]):
+            need = int(ideal - dp[d_u])
+            frontier = []
+            for c in range(ia.n):
+                if assigned[c] == d_u:
+                    for v in ia.adj[c]:
+                        if assigned[v] != d_u and dp[assigned[v]] - ia.pop[v] >= lo:
+                            frontier.append(v)
+            if not frontier:
+                continue
+            # Pick ONE county to draw from and take a connected run out of
+            # it. Spreading the deficit over several counties splits several
+            # counties; concentrating it splits one. Counties already split
+            # cost nothing extra and are tried first.
+            by_county = {}
+            for v in frontier:
+                by_county.setdefault(ia.county[v], []).append(v)
+
+            def county_cost(cy):
+                blocks = by_county[cy]
+                spare = max(dp[assigned[v]] - lo for v in blocks)
+                return (0 if cy in must_split else 1, -spare)
+
+            got = 0
+            for cy in sorted(by_county, key=county_cost):
+                if got >= need:
+                    break
+                heap = [(rng.random(), v) for v in by_county[cy]]
+                _hq4.heapify(heap)
+                seen = set(by_county[cy])
+                while heap and got < need:
+                    _, c = _hq4.heappop(heap)
+                    d_from = assigned[c]
+                    if d_from == d_u or dp[d_from] - ia.pop[c] < lo:
+                        continue
+                    if dp[d_u] + ia.pop[c] > hi:
+                        break
+                    assigned[c] = d_u
+                    dp[d_from] -= ia.pop[c]
+                    dp[d_u] += ia.pop[c]
+                    got += ia.pop[c]
+                    for v in ia.adj[c]:
+                        if (assigned[v] == d_from and ia.county[v] == cy
+                                and v not in seen):
+                            seen.add(v)
+                            _hq4.heappush(heap, (rng.random(), v))
+                if got > 0:
+                    must_split.add(cy)   # now split; further takes are free
+            if got > 0:
+                moved_any = True
+        if not moved_any:
             break
 
     # Ensure exactly k non-empty districts
