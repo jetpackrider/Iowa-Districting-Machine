@@ -1,0 +1,14 @@
+/Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/deps/serde-6953e14fa07b7839.d: /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/build/serde-f27c646f059c52b1/out/private.rs
+
+/Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/deps/libserde-6953e14fa07b7839.rlib: /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/build/serde-f27c646f059c52b1/out/private.rs
+
+/Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/deps/libserde-6953e14fa07b7839.rmeta: /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/build/serde-f27c646f059c52b1/out/private.rs
+
+/Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs:
+/Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs:
+/Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs:
+/Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs:
+/Users/asher/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs:
+/Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/build/serde-f27c646f059c52b1/out/private.rs:
+
+# env-dep:OUT_DIR=/Users/asher/GitHub/Iowa-Districting-Machine/rust/target/release/build/serde-f27c646f059c52b1/out
