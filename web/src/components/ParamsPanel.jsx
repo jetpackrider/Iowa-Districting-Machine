@@ -144,6 +144,24 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
 
           <label
             className="check"
+            title="Builds districts from whole counties upward (like Iowa's LSA does) instead of splitting the state down. Produces far fewer county splits (~15 vs ~49) but some rural districts may be under-populated and need adjustment. Only for census block precision."
+          >
+            <input
+              type="checkbox"
+              checked={params.buildUpward}
+              onChange={(e) =>
+                setParams((p) => ({
+                  ...p,
+                  buildUpward: e.target.checked,
+                  ...(e.target.checked ? { precision: "blocks" } : {}),
+                }))
+              }
+            />
+            <span>Build from counties (fewer splits, may need adjustment)</span>
+          </label>
+
+          <label
+            className="check"
             title="Iowa Code 42.4(3) says as few counties and cities as possible should be divided between districts. This tries to keep every city that fits inside one district whole. A city bigger than a district must still be split — Des Moines has 214,133 people and cannot fit in one. If holding every city whole leaves no legal map, the program falls back to splitting as few as it can and tells you. Needs census block precision, since only blocks know where city limits are."
           >
             {/* Ticking this switches to blocks rather than sitting disabled

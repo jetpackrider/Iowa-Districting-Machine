@@ -30,6 +30,7 @@ const DEFAULTS = {
   precision: "precincts",
   nested: true,
   keepCitiesWhole: false,
+  buildUpward: true,
 };
 
 export default function App() {

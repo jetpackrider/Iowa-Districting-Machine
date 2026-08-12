@@ -170,6 +170,7 @@ export function normalizeParams(raw = {}) {
     precision,
     keepCitiesWhole: legislative && unit === "blocks" && raw.keepCitiesWhole === true,
     nested: legislative && k % 2 === 0 && raw.nested === true,
+    buildUpward: legislative && unit === "blocks" && raw.buildUpward !== false,
     maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
     deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
     timeLimit: clamp(num(raw.timeLimit, 600), 5, 1800),
@@ -524,6 +525,7 @@ export class RunManager {
     if (params.unit !== "counties") args.push("--unit", params.unit);
     if (params.keepCitiesWhole) args.push("--keep-cities-whole");
     if (params.nested) args.push("--nested");
+    if (params.buildUpward && params.unit === "blocks") args.push("--build-upward");
     if (!params.countyLabels) args.push("--no-county-labels");
     // The ratchet tightens compactness around an existing whole-county plan.
     // Precinct runs go through bisection instead, which would ignore the flag

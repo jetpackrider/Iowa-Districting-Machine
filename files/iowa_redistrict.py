@@ -1512,6 +1512,9 @@ def measure(ia: Iowa, plan: Plan, geo=None):
     st["max_dev_pct"] = 100.0 * st["max_dev"] / ideal
     lw = []
     for d in range(k):
+        if not plan.mem[d]:
+            lw.append(0.0)
+            continue
         xs = [ia.x[c] for c in plan.mem[d]]
         ys = [ia.y[c] for c in plan.mem[d]]
         lw.append(abs((max(xs) - min(xs)) - (max(ys) - min(ys))) / 1000.0)
@@ -2907,6 +2910,47 @@ def build_upward(ia: Iowa, k, target, mode, seed, seconds, workers=1,
         if not fixed:
             break
 
+    # Ensure exactly k non-empty districts
+    non_empty = len(set(assigned[c] for c in range(ia.n) if assigned[c] != -1))
+    while non_empty < k:
+        # Find the largest district and split it
+        dp = [0] * (max(assigned) + 1)
+        for c in range(ia.n):
+            if assigned[c] >= 0:
+                dp[assigned[c]] += ia.pop[c]
+        biggest = max(range(len(dp)), key=lambda d: dp[d] if dp[d] > 0 else 0)
+        members = [c for c in range(ia.n) if assigned[c] == biggest]
+        sub = ia.subgraph(members)
+        half = _grow_blocks(ia, list(range(sub.n)),
+                               sub.total // 2, rng)
+        new_label = max(assigned) + 1
+        for c in half:
+            assigned[sub.parent_index[c]] = new_label
+        non_empty += 1
+        if verbose:
+            print(f"  split district {biggest+1} to create district {new_label+1}")
+
+    # Consolidate labels to 0..k-1
+    label_map = {}
+    next_label = 0
+    for d in range(max(assigned) + 1):
+        if any(assigned[c] == d for c in range(ia.n)):
+            label_map[d] = next_label
+            next_label += 1
+    for c in range(ia.n):
+        assigned[c] = label_map.get(assigned[c], 0)
+
+    # Ensure exactly k non-empty districts: if the builder produced fewer
+    # groups than k, some district numbers are unused. Consolidate labels.
+    label_map = {}
+    next_label = 0
+    for d in range(k):
+        if any(assigned[c] == d for c in range(ia.n)):
+            label_map[d] = next_label
+            next_label += 1
+    for c in range(ia.n):
+        assigned[c] = label_map.get(assigned[c], 0)
+
     # ---- Report ----
     stuck = []
     dp = [0] * k
@@ -3470,6 +3514,12 @@ def main(argv=None):
                     help="do not load the seed bank for this run. Used for "
                          "seeds after the first in best-of-N so they explore "
                          "independently")
+    ap.add_argument("--build-upward", action="store_true",
+                    help="build districts from whole counties up (like Iowa's "
+                         "LSA does), instead of splitting the state down. "
+                         "Produces far fewer county splits but some districts "
+                         "may be under-populated and need manual adjustment. "
+                         "Only for --unit blocks")
     ap.add_argument("--bisect", action="store_true",
                     help="draw the map by recursive bisection instead of "
                          "anneal+repair. Splits the state in half, then halves "
@@ -3519,6 +3569,10 @@ def main(argv=None):
     # caller has to know to ask for.
     if args.unit != "counties" and not args.flat:
         args.bisect = True
+    # Build-upward is the default for blocks: fewer county splits (15 vs 49)
+    # at the cost of some districts needing population adjustment.
+    if args.unit == "blocks" and not args.flat and not args.nested:
+        args.build_upward = True
     # There is no block GeoJSON — 175,199 outlines is tens of megabytes that
     # nothing would draw — so Reock and the PNG are unavailable at that unit.
     # Every other metric is computed from the unit table and is unaffected.
@@ -3608,7 +3662,24 @@ def main(argv=None):
         if args.keep_cities_whole:
             how += ", cities held whole"
         print(f"\n{how} ({ia.n:,} {ia.unit} -> {k} districts)\n")
-        if args.keep_cities_whole:
+        if args.build_upward:
+            print("  (using bottom-up county builder for fewer splits)\n")
+            asg, bis_info = build_upward(
+                ia, k, args.max_deviation, args.deviation_mode,
+                args.seed, args.time_limit, workers=args.workers,
+                radius=max(2, args.band_radius), verbose=True)
+            if asg is not None and bis_info.get("stuck"):
+                stuck = bis_info["stuck"]
+                dp = [0] * k
+                for c in range(ia.n):
+                    dp[asg[c]] += ia.pop[c]
+                print(f"\n  {len(stuck)} district(s) under-populated and need manual adjustment:")
+                for d in stuck:
+                    print(f"    district {d+1}: {dp[d]:,} people "
+                          f"(needs {int(ia.total/k - dp[d]):,} more)")
+                print("  In the web UI, these will be highlighted for one-click fixes.")
+            plan, tries = Plan(ia, asg, k), 1
+        elif args.keep_cities_whole:
             asg, bis_info = solve_protecting_cities(
                 ia, k, args.max_deviation, args.deviation_mode, args.seed,
                 args.time_limit, workers=args.workers,
