@@ -145,6 +145,19 @@ export default function Metrics({ seed }) {
           cannot fit in one, and Des Moines alone must touch several.
         </p>
       ) : null}
+      {/* The passes above are all objective; this one is not, and a reader
+          looking at a green "within target" chip deserves to know which is
+          which before treating the map as adoptable. */}
+      {precinct ? (
+        <p className="table-note note-warn">
+          The tests above are the measurable parts of §42.4. What no program
+          checks is the "as few as possible" in §42.4(3): Iowa's Legislative
+          Services Agency builds districts up from whole counties by hand and
+          splits one only when nothing else balances, which is why their plans
+          divide far fewer than this. Treat these maps as a study of what the
+          arithmetic allows, not as a plan anyone would adopt.
+        </p>
+      ) : null}
       {blocks ? (
         <p className="table-note">
           Drawn from {int(m.k && m.units ? m.units.reduce((a, b) => a + b, 0) : 0)} census

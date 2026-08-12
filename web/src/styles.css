@@ -158,6 +158,13 @@ select { font-family: inherit; }
 .unit-note.is-precinct { background: var(--accent-soft); border-left-color: var(--accent); }
 .unit-note.is-precinct strong { color: var(--accent); }
 
+.unit-note.is-caution { background: var(--warn-soft); border-left-color: #eddcc0; }
+.unit-note.is-caution strong { color: var(--warn); }
+.unit-note.is-caution details { margin-top: 7px; }
+.unit-note.is-caution summary { cursor: pointer; color: var(--ink-2); font-weight: 600; }
+.unit-note.is-caution summary::marker { color: var(--ink-3); }
+.unit-note.is-caution details[open] summary { margin-bottom: 5px; }
+
 .presets { display: flex; gap: 6px; margin: -4px 0 14px; }
 .presets button {
   flex: 1;

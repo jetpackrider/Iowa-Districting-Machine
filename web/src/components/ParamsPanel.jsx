@@ -126,6 +126,31 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         )}
       </div>
 
+      {/* Legislative maps satisfy the statute's arithmetic but not its
+          judgement, and the difference is worth stating plainly rather than
+          letting a "LEGAL MAP FOUND" banner imply more than it means. */}
+      {precinct ? (
+        <div className="unit-note is-caution">
+          <strong>These maps would not be adopted as drawn.</strong> They meet
+          the population, contiguity and compactness tests in Iowa Code §42.4,
+          but they divide far more counties than a real plan does — the statute
+          asks for as few divided counties and cities "as possible", and this
+          program has no way to know when it has reached that point.
+          <details>
+            <summary>How Iowa actually does it</summary>
+            The Legislative Services Agency draws these by hand in mapping
+            software, building districts up from whole counties and splitting
+            one only when the population will not balance otherwise. A person
+            can see that a county is nearly whole and nudge a boundary two
+            blocks to finish it; the program cannot, because "nearly whole"
+            is not something it can measure against the alternatives. The
+            resulting plan then goes to the legislature, which may reject it
+            twice before the Supreme Court steps in. Every stage of that is
+            human judgement about communities the data does not describe.
+          </details>
+        </div>
+      ) : null}
+
       {precinct ? (
         <>
           <label

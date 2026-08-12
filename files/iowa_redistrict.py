@@ -4063,6 +4063,19 @@ def main(argv=None):
             print(f"compactness floor  PASS (worst PP {worst_pp:.3f} >= {floor:.2f})")
         else:
             print(f"compactness floor  BELOW STANDARD (worst PP {worst_pp:.3f} < {floor:.2f})")
+
+    # Everything above is measurable. The part of §42.4(3) that is not — "as
+    # few as possible" — is where these maps are weakest, and a run that ends
+    # on a row of PASSes should not leave the impression that it is done.
+    if ia.unit != "counties":
+        print("\nnote: these tests are the measurable parts of Iowa Code 42.4.")
+        print("      42.4(3) also asks for as few divided counties and cities")
+        print("      'as possible', which no program can check. Iowa's")
+        print("      Legislative Services Agency builds districts up from whole")
+        print("      counties by hand, splitting one only when nothing else")
+        print("      balances, and their plans divide far fewer than this one.")
+        print("      Treat this as a study of what the arithmetic allows, not")
+        print("      as a plan anyone would adopt.")
     if ratchet_info is not None:
         acc = sum(1 for r in ratchet_info["rungs"] if r["accepted"])
         sc, fc = ratchet_info["start_cost"], ratchet_info["final_cost"]
