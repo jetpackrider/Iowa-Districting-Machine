@@ -72,7 +72,10 @@ function bboxCenter(rings) {
   return [(minx + maxx) / 2, (miny + maxy) / 2];
 }
 
-export default function MapView({ outlines, countyOutlines, assignment, pops, countyLabels = true }) {
+export default function MapView({ outlines, countyOutlines, assignment, pops,
+                                  countyLabels = true, pickMode = false,
+                                  splitCounties = null, onPickCounty = null,
+                                  busyCounty = null }) {
   const [showLabels, setShowLabels] = useState(true);
   const [hover, setHover] = useState(null);
   const [view, setView] = useState(null);   // null = whole state
@@ -324,6 +327,25 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
     const n = e.target?.dataset?.name;
     if (n) setHover(n);
   };
+
+  // In pick mode the unit under the cursor stands for its county, since a
+  // county is what gets redrawn. Only counties a district boundary runs
+  // through can be, so the rest stay inert rather than looking clickable and
+  // then doing nothing.
+  const countyAt = (name) =>
+    geom.shapes.find((sh) => sh.name === name)?.county ?? null;
+  const canPick = (name) => {
+    if (!pickMode || !splitCounties) return false;
+    const c = countyAt(name);
+    return !!c && splitCounties.includes(c);
+  };
+  const hoverCounty = pickMode && hover ? countyAt(hover) : null;
+  const onPick = (e) => {
+    if (!pickMode || !onPickCounty) return;
+    const name = e.target?.dataset?.name;
+    const c = name && countyAt(name);
+    if (c && splitCounties?.includes(c)) onPickCounty(c);
+  };
   const hoverShape = hover ? geom.shapes.find((s) => s.name === hover) : null;
 
   // Strokes are given in viewBox units, so they would thicken as the view
@@ -362,12 +384,26 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
         {/* Precincts stay as invisible paths so hover still names the one
             under the cursor. pointerEvents="all" makes an unpainted path
             hit-testable across its interior. */}
-        <g onMouseOver={onOver} className="precinct-hits">
-          {geom.shapes.map((c) => (
-            <path key={c.name} data-name={c.name} d={c.d} fill="none"
-                  pointerEvents="all"
-                  className={hover === c.name ? "county is-hover" : "county"} />
-          ))}
+        <g onMouseOver={onOver} onClick={onPick}
+           className={`precinct-hits${pickMode ? " is-picking" : ""}`}>
+          {geom.shapes.map((c) => {
+            const inHovered = pickMode && hoverCounty && c.county === hoverCounty;
+            const pickable = pickMode && splitCounties?.includes(c.county);
+            const busy = busyCounty && c.county === busyCounty;
+            let cls = "county";
+            if (pickMode) {
+              if (busy) cls += " is-busy";
+              else if (inHovered && pickable) cls += " is-target";
+              else if (pickable) cls += " is-pickable";
+              else cls += " is-inert";
+            } else if (hover === c.name) {
+              cls += " is-hover";
+            }
+            return (
+              <path key={c.name} data-name={c.name} d={c.d} fill="none"
+                    pointerEvents="all" className={cls} />
+            );
+          })}
         </g>
         {/* County lines in yellow. On a precinct map the counties are the only
             landmark a reader has — the unit boundaries are too fine to place

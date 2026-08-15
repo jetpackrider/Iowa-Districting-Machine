@@ -18,3 +18,17 @@ export const startRun = (params) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   }).then(json);
+
+const post = (url, body) =>
+  fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then(json);
+
+/** Redraw one county inside a finished seed, leaving the rest of its map. */
+export const resplitCounty = (id, body) => post(`/api/runs/${id}/resplit`, body);
+
+/** Step back and forward through the versions a seed has collected. */
+export const undoResplit = (id, seed) => post(`/api/runs/${id}/undo`, { seed });
+export const redoResplit = (id, seed) => post(`/api/runs/${id}/redo`, { seed });

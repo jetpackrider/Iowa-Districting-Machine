@@ -18,6 +18,7 @@ export const REPO = path.resolve(HERE, "../..");
 export const OUT_ROOT = path.join(REPO, "web", "out");
 
 const SCRIPT = path.join(REPO, "files", "iowa_redistrict.py");
+const RESPLIT = path.join(REPO, "files", "resplit_county.py");
 const DATA_DIR = path.join(REPO, "files");
 const IS_WINDOWS = process.platform === "win32";
 
@@ -661,6 +662,143 @@ export class RunManager {
         resolve({});
       });
     });
+  }
+  /** Redraw one county in a finished seed, keeping the rest of its map. */
+  async resplit(id, seedNum, opts = {}) {
+    const record = this.get(id);
+    if (!record) throw new Error("no such run");
+    const slot = (record.seeds || []).find((s) => s.seed === Number(seedNum));
+    if (!slot) throw new Error("no such seed");
+    if (!slot.files?.csv) throw new Error("that seed has no plan to redraw");
+
+    const county = String(opts.county || "").trim();
+    if (!county) throw new Error("no county given");
+
+    const py = findPython();
+    if (!py) throw new Error("no python with ortools");
+
+    const dir = path.join(OUT_ROOT, id);
+    const versions = versionsOf(slot);
+    // Branch from whatever is showing: redrawing a second county after an undo
+    // should build on what is on screen, not on a version the user stepped off.
+    versions.length = slot.version + 1;
+    const n = versions.length;
+    const source = path.join(dir, path.basename(versions[slot.version].files.csv));
+    const stem = `plan_resplit_${n}`;
+
+    const args = [
+      RESPLIT,
+      "--plan", source,
+      "--county", county,
+      "--datadir", DATA_DIR,
+      "--unit", opts.unit === "precincts" ? "precincts" : "blocks",
+      "--seconds", String(clamp(Number(opts.seconds) || 60, 5, 600)),
+      "--out", path.join(dir, `${stem}.csv`),
+      "--metrics-out", path.join(dir, `${stem}.json`),
+    ];
+    if (opts.maxRange != null) args.push("--max-range", String(Math.max(0, Number(opts.maxRange))));
+    if (opts.coarseRange != null) args.push("--coarse-range", String(Math.max(0, Number(opts.coarseRange))));
+    if (opts.unit !== "precincts") args.push("--rollup-out", path.join(dir, `${stem}_precincts.csv`));
+
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(py.cmd, [...py.args, ...args], { windowsHide: true });
+      let text = "";
+      child.stdout.on("data", (b) => { text += b; });
+      child.stderr.on("data", (b) => { text += b; });
+      child.on("error", reject);
+      child.on("close", (code) =>
+        code === 0 ? resolve(text) : reject(new Error(text.trim().split("\n").slice(-3).join(" ") || `exit ${code}`)));
+    });
+
+    const metrics = readJson(path.join(dir, `${stem}.json`));
+    if (!metrics) throw new Error("the re-split produced no metrics");
+    const files = { ...versions[slot.version].files, csv: `/out/${id}/${stem}.csv` };
+    const rollup = path.join(dir, `${stem}_precincts.csv`);
+    if (fs.existsSync(rollup)) files.mapCsv = `/out/${id}/${stem}_precincts.csv`;
+    else delete files.mapCsv;
+    // The PNG and SVG belong to the plan that produced them, and that plan is
+    // no longer what is on screen.
+    delete files.png;
+    delete files.svg;
+
+    versions.push({
+      label: `${county} redrawn`,
+      county,
+      files,
+      metrics,
+      derived: derive(metrics),
+      assignment: readAssignment(files.mapCsv
+        ? rollup : path.join(dir, `${stem}.csv`)),
+      note: metrics.resplit || null,
+    });
+    applyVersion(slot, versions.length - 1);
+    slot.status = metrics.max_dev <= 0.01 * metrics.ideal ? slot.status : slot.status;
+    record.bestSeed = record.bestSeed ?? slot.seed;
+
+    const held = this.live.get(id);
+    if (held) this._push(held);
+    else persist(record, null);
+    return { record, log: out.trim().split("\n") };
+  }
+
+  /** Step through the versions a seed has accumulated. */
+  step(id, seedNum, direction) {
+    const record = this.get(id);
+    if (!record) throw new Error("no such run");
+    const slot = (record.seeds || []).find((s) => s.seed === Number(seedNum));
+    if (!slot) throw new Error("no such seed");
+    const versions = versionsOf(slot);
+    const target = slot.version + (direction === "redo" ? 1 : -1);
+    if (target < 0 || target >= versions.length) return { record, moved: false };
+    applyVersion(slot, target);
+    const held = this.live.get(id);
+    if (held) this._push(held);
+    else persist(record, null);
+    return { record, moved: true };
+  }
+}
+
+// --------------------------------------------------------------- re-split ---
+
+// Redrawing one county rewrites the plan, so every version is kept and the
+// seed points at one of them. Undo is then moving the pointer, not running
+// anything again -- which matters because a re-split takes half a minute and
+// a user who dislikes the result should not wait that long to be rid of it.
+function versionsOf(slot) {
+  if (!slot.versions) {
+    slot.versions = [{
+      label: "original",
+      files: { ...slot.files },
+      metrics: slot.metrics,
+      derived: slot.derived,
+      assignment: slot.assignment,
+    }];
+    slot.version = 0;
+  }
+  return slot.versions;
+}
+
+function applyVersion(slot, i) {
+  const v = versionsOf(slot)[i];
+  if (!v) return false;
+  slot.files = { ...v.files };
+  slot.metrics = v.metrics;
+  slot.derived = v.derived;
+  slot.assignment = v.assignment;
+  slot.version = i;
+  slot.versionLabel = v.label;
+  return true;
+}
+
+function readAssignment(file) {
+  try {
+    const rows = fs.readFileSync(file, "utf8").trim().split("\n").slice(1);
+    return rows.map((line) => {
+      const parts = line.split(",");
+      return parts[1] ? Number(parts[1]) : 0;
+    });
+  } catch {
+    return null;
   }
 }
 

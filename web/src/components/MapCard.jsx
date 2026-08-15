@@ -6,7 +6,8 @@ import { duration } from "../format.js";
 // Outlines come from the app rather than being fetched here, because which
 // set is correct depends on the run: congressional maps are drawn on 99
 // counties, legislative maps on 2,536 precincts.
-export default function MapCard({ record, seed, countyLabels = true, outlines, countyOutlines }) {
+export default function MapCard({ record, seed, countyLabels = true, outlines,
+                                  countyOutlines, resplit = null }) {
   const [assignment, setAssignment] = useState(null);
   const [error, setError] = useState(null);
 
@@ -88,13 +89,20 @@ export default function MapCard({ record, seed, countyLabels = true, outlines, c
       {error ? <div className="alert alert-bad">{error}</div> : null}
 
       {ready ? (
-        <MapView
-          outlines={outlines}
-          countyOutlines={countyOutlines}
-          assignment={assignment}
-          pops={seed.metrics.pops}
-          countyLabels={countyLabels}
-        />
+        <>
+          <MapView
+            outlines={outlines}
+            countyOutlines={countyOutlines}
+            assignment={assignment}
+            pops={seed.metrics.pops}
+            countyLabels={countyLabels}
+            pickMode={resplit?.picking ?? false}
+            splitCounties={resplit?.splitCounties ?? null}
+            busyCounty={resplit?.busyCounty ?? null}
+            onPickCounty={resplit?.onPick ?? null}
+          />
+          {resplit?.bar ?? null}
+        </>
       ) : png ? (
         // Runs made before the SVG map still have their rendered PNG.
         <a href={png} target="_blank" rel="noreferrer" className="map-frame">

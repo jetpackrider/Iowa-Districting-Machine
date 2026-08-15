@@ -561,3 +561,35 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
   border-color: #eddcc0;
   background: var(--warn-soft);
 }
+
+/* --- redrawing a county split ------------------------------------------- */
+/* In pick mode the map stops being a picture and becomes a set of targets, so
+   the counties that can be redrawn are the only ones that react. A county with
+   no district boundary through it has nothing to redraw. */
+.precinct-hits.is-picking { cursor: crosshair; }
+.precinct-hits .is-inert { cursor: not-allowed; }
+.precinct-hits .is-pickable { fill: #fff; fill-opacity: 0.06; }
+.precinct-hits .is-target {
+  fill: #fff; fill-opacity: 0.22;
+  stroke: var(--accent); stroke-width: 0.6; stroke-opacity: 0.9;
+}
+.precinct-hits .is-busy { fill: var(--accent); fill-opacity: 0.18; }
+
+.resplit-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; margin-top: 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+}
+.resplit-bar .grow { flex: 1 1 auto; }
+.resplit-bar button {
+  font: 600 12px/1 var(--mono); padding: 6px 10px;
+  color: var(--ink-2); background: var(--bg); cursor: pointer;
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.resplit-bar button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.resplit-bar button:disabled { opacity: 0.4; cursor: default; }
+.resplit-bar button.is-on { border-color: var(--accent); color: var(--accent); }
+.resplit-bar .step { width: 30px; padding: 6px 0; text-align: center; }
+.resplit-note { font: 400 11px/1.5 var(--sans); color: var(--ink-3); }
+.resplit-note strong { color: var(--ink-2); font-weight: 600; }
+.resplit-note.is-bad { color: var(--bad); }

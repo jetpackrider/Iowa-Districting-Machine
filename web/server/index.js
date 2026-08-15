@@ -85,6 +85,31 @@ app.post("/api/runs/:id/cancel", (req, res) => {
   res.json({ cancelled: runs.cancel(req.params.id) });
 });
 
+// Redraw one county inside a finished seed. Slow enough to be a request the
+// UI waits on, but far quicker than drawing the map again.
+app.post("/api/runs/:id/resplit", async (req, res) => {
+  try {
+    const { record, log } = await runs.resplit(req.params.id, req.body?.seed, req.body || {});
+    res.json({ record, log });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// Undo and redo are pointer moves over the versions a seed has collected, so
+// they answer immediately rather than re-running anything. Two routes rather
+// than one pattern: Express 5 no longer takes an inline regex in a param.
+for (const direction of ["undo", "redo"]) {
+  app.post(`/api/runs/:id/${direction}`, (req, res) => {
+    try {
+      const { record, moved } = runs.step(req.params.id, req.body?.seed, direction);
+      res.json({ record, moved });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+}
+
 app.delete("/api/runs/:id", (req, res) => {
   const { id } = req.params;
   if (!/^[\w.:-]+$/.test(id)) return res.status(400).json({ error: "bad id" });

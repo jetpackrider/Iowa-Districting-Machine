@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import ParamsPanel from "./components/ParamsPanel.jsx";
 import SeedStrip from "./components/SeedStrip.jsx";
 import MapCard from "./components/MapCard.jsx";
+import ResplitBar from "./components/ResplitBar.jsx";
 import Metrics from "./components/Metrics.jsx";
 import RatchetPanel from "./components/RatchetPanel.jsx";
 import LogPane from "./components/LogPane.jsx";
 import HistorySidebar from "./components/HistorySidebar.jsx";
-import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun } from "./api.js";
+import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun,
+         resplitCounty, undoResplit, redoResplit } from "./api.js";
 import { loadOutlines } from "./outlines.js";
 import { duration, unitForK, outlineUnitFor, budgetFor } from "./format.js";
 
@@ -50,6 +52,10 @@ export default function App() {
   const [now, setNow] = useState(Date.now());
   const [outlinesByUnit, setOutlinesByUnit] = useState({});
   const [outlineError, setOutlineError] = useState(null);
+  const [picking, setPicking] = useState(false);
+  const [resplitBusy, setResplitBusy] = useState(null);
+  const [resplitError, setResplitError] = useState(null);
+  const [resplitNote, setResplitNote] = useState(null);
 
   // The unit follows the district count, and so does which outline file the
   // map needs. Precinct outlines are 741 KB against 86 KB for counties, so
@@ -205,6 +211,77 @@ export default function App() {
     );
   }, [record, selectedSeed]);
 
+  // Which counties a district boundary runs through, and so which ones there
+  // is anything to redraw. The seed's stored assignment is written in the
+  // outline file's own row order precisely so the two line up here.
+  const splitCountyNames = useMemo(() => {
+    const asg = shown?.assignment;
+    const shapes = outlines?.shapes;
+    if (!asg || !shapes || asg.length !== shapes.length) return [];
+    const seen = new Map();
+    shapes.forEach((shape, i) => {
+      const county = shape.county || shape.name;
+      const set = seen.get(county) || new Set();
+      set.add(asg[i]);
+      seen.set(county, set);
+    });
+    return [...seen.entries()]
+      .filter(([, ds]) => ds.size > 1)
+      .map(([c]) => c)
+      .sort();
+  }, [shown, outlines]);
+
+  // Redrawing is only offered once the run has finished. Mid-run the seed's
+  // plan is still being written, and redrawing from a file the solver is about
+  // to overwrite loses one of the two either way round.
+  const canResplit = !!record && record.status !== "running"
+    && !!shown?.files?.csv && (record.params?.unit ?? "counties") !== "counties";
+
+  const applyRecord = (rec) => {
+    setRecord(rec);
+    setHistory((h) => h.map((r) => (r.id === rec.id ? { ...r, status: rec.status } : r)));
+  };
+
+  const onPickCounty = async (county) => {
+    if (!record || !shown || resplitBusy) return;
+    setPicking(false);
+    setResplitError(null);
+    setResplitNote(null);
+    setResplitBusy(county);
+    try {
+      const { record: rec } = await resplitCounty(record.id, {
+        seed: shown.seed,
+        county,
+        unit: "blocks",
+        // Hold the map to the spread it already has, and let the coarse pass
+        // roam wider than that -- the block pass trims it back afterwards.
+        // Without the wider coarse budget the good shape never gets proposed.
+        maxRange: shown.derived?.range ?? undefined,
+        coarseRange: Math.max(1500, (shown.derived?.range ?? 0) * 4),
+        seconds: 90,
+      });
+      applyRecord(rec);
+      const slot = rec.seeds?.find((s) => s.seed === shown.seed);
+      setResplitNote(slot?.versions?.[slot.version]?.note ?? null);
+    } catch (e) {
+      setResplitError(e.message);
+    } finally {
+      setResplitBusy(null);
+    }
+  };
+
+  const onStep = (fn) => async () => {
+    if (!record || !shown) return;
+    setResplitError(null);
+    setResplitNote(null);
+    try {
+      const { record: rec } = await fn(record.id, shown.seed);
+      applyRecord(rec);
+    } catch (e) {
+      setResplitError(e.message);
+    }
+  };
+
   const elapsed = record ? now - new Date(record.createdAt).getTime() : 0;
 
   return (
@@ -289,6 +366,28 @@ export default function App() {
             countyLabels={params.countyLabels}
             outlines={outlines}
             countyOutlines={outlinesByUnit.counties || null}
+            resplit={canResplit ? {
+              picking,
+              busyCounty: resplitBusy,
+              onPick: onPickCounty,
+              splitCounties: splitCountyNames,
+              bar: (
+                <ResplitBar
+                  record={record}
+                  seed={shown}
+                  assignment={null}
+                  outlines={outlines}
+                  splitCounties={splitCountyNames}
+                  busy={resplitBusy}
+                  error={resplitError}
+                  note={resplitNote}
+                  picking={picking}
+                  setPicking={setPicking}
+                  onUndo={onStep(undoResplit)}
+                  onRedo={onStep(redoResplit)}
+                />
+              ),
+            } : null}
           />
           <Metrics seed={shown} unit={record?.params?.unit} />
           <RatchetPanel seed={shown} />

@@ -49,7 +49,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from iowa_redistrict import Iowa, Plan  # noqa: E402
+from iowa_redistrict import Iowa, Plan, measure, rollup_to_precincts  # noqa: E402
 
 
 def load_plan(path, ia):
@@ -653,6 +653,11 @@ def main(argv=None):
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", default=None, help="where to write the new plan")
+    ap.add_argument("--metrics-out", default=None,
+                    help="write the re-measured plan metrics here")
+    ap.add_argument("--rollup-out", default=None,
+                    help="write the precinct rollup of a block plan here, "
+                         "which is what the map draws")
     ap.add_argument("--no-coarse-seed", action="store_true",
                     help="do not seed a block run with the precinct answer")
     ap.add_argument("--coarse-range", type=int, default=None,
@@ -719,6 +724,37 @@ def main(argv=None):
     if report.get("status") != "ok":
         print(f"  {report['status']}")
         return 1
+
+    # The plan changed, so everything measured about it has to be measured
+    # again. Leaving the old numbers beside a new map is worse than showing
+    # none: the panel would report a range the map no longer has.
+    if args.metrics_out or args.rollup_out:
+        plan_obj = Plan(ia, new, k)
+        st = measure(ia, plan_obj)
+        st["resplit"] = {kk: report[kk] for kk in
+                         ("county", "before", "after", "improvement_km",
+                          "improvement_pct", "moved_units")
+                         if kk in report}
+        if ia.unit == "blocks" and ia.parent:
+            tally = {}
+            for c in range(ia.n):
+                per = tally.setdefault(ia.parent[c], {})
+                per[new[c] + 1] = per.get(new[c] + 1, 0) + ia.pop[c]
+            st["split_precincts"] = sum(1 for v in tally.values() if len(v) > 1)
+            st["precincts_total"] = len(tally)
+            if args.rollup_out:
+                pia = Iowa(args.datadir, unit="precincts")
+                roll = rollup_to_precincts(pia, tally)
+                with open(args.rollup_out, "w") as fh:
+                    fh.write("precinct,district,population\n")
+                    for i, name in enumerate(pia.names):
+                        v = tally.get(name, {})
+                        fh.write(f"{name},{roll[i]},{sum(v.values())}\n")
+                print(f"wrote {args.rollup_out}")
+        if args.metrics_out:
+            import json as _json
+            _json.dump(st, open(args.metrics_out, "w"), indent=2)
+            print(f"wrote {args.metrics_out}")
 
     out = args.out or args.plan.replace(".csv", f"_resplit_{args.county}.csv")
     with open(out, "w", newline="") as fh:
