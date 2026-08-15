@@ -170,7 +170,11 @@ export function normalizeParams(raw = {}) {
     precision,
     keepCitiesWhole: legislative && unit === "blocks" && raw.keepCitiesWhole === true,
     nested: legislative && k % 2 === 0 && raw.nested === true,
-    buildUpward: legislative && unit === "blocks" && raw.buildUpward !== false,
+    // Opt in, not out. This defaulted to on, so a caller that simply did not
+    // mention it — which is every caller now that the checkbox is hidden
+    // behind the LAB switch — got the experimental builder and a map 65,000
+    // people out of balance.
+    buildUpward: legislative && unit === "blocks" && raw.buildUpward === true,
     maxDeviation: clamp(int(raw.maxDeviation, 100), 0, 500000),
     deviationMode: raw.deviationMode === "ideal" ? "ideal" : "range",
     timeLimit: clamp(num(raw.timeLimit, 600), 5, 1800),

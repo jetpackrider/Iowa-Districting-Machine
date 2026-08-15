@@ -28,7 +28,7 @@ function Chip({ pass, children }) {
   );
 }
 
-export default function Metrics({ seed }) {
+export default function Metrics({ seed, unit }) {
   const m = seed?.metrics;
   const d = seed?.derived;
   if (!m || !d) return null;
@@ -44,8 +44,13 @@ export default function Metrics({ seed }) {
   // A legislative map's building block is the precinct, so the per-district
   // member count and the length-width note both describe precincts, not
   // counties. Older runs have no unit recorded and were all county maps.
-  const precinct = m.unit === "precincts" || m.unit === "blocks";
-  const blocks = m.unit === "blocks";
+  // Runs saved before metrics carried a unit fall back to the run's own
+  // parameters. Ninety-one runs in the history predate the field, and
+  // without this they render as county maps: wrong column heading, and no
+  // note saying the map would not be adopted.
+  const runUnit = m.unit || unit || "counties";
+  const precinct = runUnit === "precincts" || runUnit === "blocks";
+  const blocks = runUnit === "blocks";
 
   return (
     <section className="panel">
@@ -136,6 +141,15 @@ export default function Metrics({ seed }) {
           ))}
         </tbody>
       </table>
+      {precinct && !hasReock ? (
+        <p className="table-note">
+          Reock is not shown for these maps. It needs a bounding circle around
+          each district's outline, and there is no outline file at this
+          resolution — 175,199 census block shapes is not something a browser
+          can hold. Polsby-Popper is computed from areas and shared borders
+          instead, so it is exact either way.
+        </p>
+      ) : null}
       {m.city_splits != null ? (
         <p className="table-note">
           §42.4(3) asks for as few divided counties and cities as possible.

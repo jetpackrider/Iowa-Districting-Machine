@@ -2123,11 +2123,31 @@ def rollup_to_precincts(pia: Iowa, tally):
     remains the plan of record; only the picture is adjusted.
     """
     idx = {n: i for i, n in enumerate(pia.names)}
+
+    # A district can be a minority everywhere it appears. At k=100 a district
+    # holds about twenty precincts' worth of people but may be spread as
+    # slivers across forty, never the largest share of any one of them — so
+    # majority-rule erases it and the map draws 98 districts for a 100-district
+    # plan. Give each such district the precinct where it holds the most people
+    # before anything else is decided, so every district survives the roll-up.
+    best_home = {}
+    for name, v in tally.items():
+        if name not in idx:
+            continue
+        for d, pop in v.items():
+            if d not in best_home or pop > best_home[d][1]:
+                best_home[d] = (name, pop)
+    claimed = {}
+    for d, (name, _pop) in best_home.items():
+        majority = max(tally[name], key=tally[name].get)
+        if majority != d and name not in claimed:
+            claimed[name] = d
+
     asg = [0] * pia.n
     for name, v in tally.items():
         i = idx.get(name)
         if i is not None and v:
-            asg[i] = max(v, key=v.get)
+            asg[i] = claimed.get(name, max(v, key=v.get))
 
     # Contiguity for the picture is stricter than contiguity for the law. Two
     # precincts joined by a border a few metres long are legally connected and
@@ -2165,7 +2185,14 @@ def rollup_to_precincts(pia: Iowa, tally):
             if len(comps) <= 1:
                 continue
             comps.sort(key=lambda comp: -sum(pia.pop[c] for c in comp))
+            # A district that only exists because a precinct was reserved for
+            # it has one piece and no larger one to fall back to; folding that
+            # piece away would erase the district the reservation just saved.
+            if len(members) == 1 and pia.names[next(iter(members))] in claimed:
+                continue
             for stray in comps[1:]:
+                if any(pia.names[c] in claimed for c in stray):
+                    continue
                 stray_set = set(stray)
                 score = {}
                 for c in stray:

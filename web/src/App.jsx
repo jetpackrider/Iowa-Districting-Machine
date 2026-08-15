@@ -149,6 +149,13 @@ export default function App() {
       const { record: rec, log: entries } = await getRun(id);
       setRecord(rec);
       setLog(entries);
+      // Bring the panel to the settings that produced this map. Without it the
+      // panel keeps whatever was last typed, so opening a k=100 legislative
+      // run from history leaves "Congress, k=4" selected beside a hundred-
+      // district map — and pressing Generate would draw something else again.
+      if (rec?.params) {
+        setParams((p) => ({ ...p, ...rec.params }));
+      }
       // Paint immediately from the fetch, then attach the stream: live runs keep
       // updating, finished ones just replay and close.
       setRunId(id);
@@ -269,7 +276,7 @@ export default function App() {
             outlines={outlines}
             countyOutlines={outlinesByUnit.counties || null}
           />
-          <Metrics seed={shown} />
+          <Metrics seed={shown} unit={record?.params?.unit} />
           <RatchetPanel seed={shown} />
           <LogPane log={log} running={running} />
         </div>
