@@ -59,7 +59,13 @@ export default function Metrics({ seed, unit }) {
         <div className="chips">
           <Chip pass={legal}>{legal ? "Within target" : "Over target"}</Chip>
           <Chip pass={withinOnePct}>Statutory 1%</Chip>
-          <Chip pass>Rook contiguity</Chip>
+          {/* Read the measured value. Older runs predate the field, and for
+              those the claim is dropped rather than guessed at. */}
+          {m.contiguous === undefined ? null : (
+            <Chip pass={m.contiguous}>
+              {m.contiguous ? "Rook contiguity" : "Not contiguous"}
+            </Chip>
+          )}
           {/* Whole-county maps split nothing by construction. Precinct maps
               do split counties, and §42.4(3) prefers they did not, so the
               real count is reported rather than a constant zero. */}

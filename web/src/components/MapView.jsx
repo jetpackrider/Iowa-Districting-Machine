@@ -401,23 +401,28 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
           </g>
         ) : null}
         {/* Past a couple of dozen districts the badges collide into noise, so
-            they shrink to the number alone and the population moves to hover. */}
-        <g className={`district-labels${districts.length > 20 ? " is-dense" : ""}`} pointerEvents="none">
-          {labels.map((l) =>
-            districts.length > 20 ? (
-              <g key={l.d} transform={`translate(${l.x},${l.y})`}>
-                <circle r="9" />
-                <text y="3" textAnchor="middle" className="dl-num">{l.d}</text>
-              </g>
-            ) : (
-              <g key={l.d} transform={`translate(${l.x},${l.y})`}>
-                <rect x="-38" y="-19" width="76" height="38" rx="6" />
-                <text y="-4" textAnchor="middle" className="dl-num">{l.d}</text>
-                <text y="11" textAnchor="middle" className="dl-pop">{int(l.pop)}</text>
-              </g>
-            )
-          )}
-        </g>
+            they shrink to the number alone and the population moves to hover.
+            The Aa button clears these along with the county names — hiding the
+            overlay is a request to see the map, and district badges cover it
+            as thoroughly as anything else does. */}
+        {showLabels ? (
+          <g className={`district-labels${districts.length > 20 ? " is-dense" : ""}`} pointerEvents="none">
+            {labels.map((l) =>
+              districts.length > 20 ? (
+                <g key={l.d} transform={`translate(${l.x},${l.y})`}>
+                  <circle r="9" />
+                  <text y="3" textAnchor="middle" className="dl-num">{l.d}</text>
+                </g>
+              ) : (
+                <g key={l.d} transform={`translate(${l.x},${l.y})`}>
+                  <rect x="-38" y="-19" width="76" height="38" rx="6" />
+                  <text y="-4" textAnchor="middle" className="dl-num">{l.d}</text>
+                  <text y="11" textAnchor="middle" className="dl-pop">{int(l.pop)}</text>
+                </g>
+              )
+            )}
+          </g>
+        ) : null}
       </svg>
       <div className="map-zoom">
         <button type="button" onClick={() => {
@@ -434,14 +439,17 @@ export default function MapView({ outlines, countyOutlines, assignment, pops, co
                           w, h: w * (full.h / full.w) }));
         }} title="Zoom out">−</button>
         {view ? (
-          <button type="button" onClick={() => setView(null)} title="Whole state">
-            Reset
-          </button>
+          // A square glyph rather than the word "Reset", which was wider than
+          // the buttons above it and made the column ragged.
+          <button type="button" onClick={() => setView(null)}
+                  title="Back to the whole state">⤢</button>
         ) : null}
         <button type="button" onClick={() => setShowLabels(s => !s)}
-                title={showLabels ? "Hide labels" : "Show labels"}
+                title={showLabels
+                  ? "Hide the county names and district numbers"
+                  : "Show the county names and district numbers"}
                 className="map-toggle-labels">
-          {showLabels ? "Aa" : "Aa"}
+          Aa
         </button>
       </div>
       {hover ? (

@@ -1526,6 +1526,11 @@ def measure(ia: Iowa, plan: Plan, geo=None):
     if geo is not None:
         st["reock"] = [geo.reock(plan, d) for d in range(k)]
 
+    # Contiguity has to travel with the metrics. The CLI checked it and the
+    # web UI did not — it drew a green "Rook contiguity" chip unconditionally,
+    # so a map the CLI called FAIL showed as passing in the browser.
+    st["contiguous"] = plan.all_ok()
+
     # How many counties this plan cuts. Zero by construction when counties are
     # the unit; a real and legally interesting count when precincts are, since
     # §42.4(3) asks legislative maps to keep counties whole as far as equal
@@ -3863,10 +3868,11 @@ def main(argv=None):
     # caller has to know to ask for.
     if args.unit != "counties" and not args.flat:
         args.bisect = True
-    # Build-upward is the default for blocks: fewer county splits (15 vs 49)
-    # at the cost of some districts needing population adjustment.
-    if args.unit == "blocks" and not args.flat and not args.nested:
-        args.build_upward = True
+    # Build-upward is opt-in only. It was the default for blocks whenever
+    # --nested was absent, which meant any block run without nesting -- k=15,
+    # say -- silently got the experimental builder and came back 213,312
+    # people out of balance with contiguity failing. It cannot reach a legal
+    # map on its own, so it should never be reached without being asked for.
     # There is no block GeoJSON — 175,199 outlines is tens of megabytes that
     # nothing would draw — so Reock and the PNG are unavailable at that unit.
     # Every other metric is computed from the unit table and is unaffected.
@@ -3971,7 +3977,8 @@ def main(argv=None):
                 for d in stuck:
                     print(f"    district {d+1}: {dp[d]:,} people "
                           f"(needs {int(ia.total/k - dp[d]):,} more)")
-                print("  In the web UI, these will be highlighted for one-click fixes.")
+                print("  Fixing these by hand is not built yet, so this map is "
+                      "not usable as it stands.")
             plan, tries = Plan(ia, asg, k), 1
         elif args.keep_cities_whole:
             asg, bis_info = solve_protecting_cities(
