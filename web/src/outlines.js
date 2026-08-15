@@ -4,6 +4,21 @@
 // unit rather than global.
 const pending = new Map();
 
+/**
+ * The two outline files name their feature list after their own unit, so give
+ * callers one shape and let nothing downstream branch on it.
+ *
+ * Exported because the render checks in scripts/ read the geojson off disk
+ * rather than over fetch. They used to normalise it themselves, drifted, and
+ * spent a while handing MapView a blob with no `shapes` at all — every map
+ * assertion failed for that reason and not for anything about the map.
+ */
+export const normalizeOutlines = (blob, unit = "counties") => ({
+  ...blob,
+  unit,
+  shapes: blob.counties || blob.precincts || blob.shapes || [],
+});
+
 export function loadOutlines(unit = "counties") {
   if (!pending.has(unit)) {
     const qs = unit === "precincts" ? "?unit=precincts" : "";
@@ -15,13 +30,7 @@ export function loadOutlines(unit = "counties") {
         }
         return r.json();
       })
-      .then((blob) => ({
-        // The two files name their feature list after their own unit. Give
-        // callers one shape so nothing downstream has to branch on it.
-        ...blob,
-        unit,
-        shapes: blob.counties || blob.precincts || [],
-      }))
+      .then((blob) => normalizeOutlines(blob, unit))
       .catch((err) => {
         pending.delete(unit); // let a later mount retry
         throw err;

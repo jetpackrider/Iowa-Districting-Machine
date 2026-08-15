@@ -13,7 +13,7 @@ import RatchetPanel from "../src/components/RatchetPanel.jsx";
 import LogPane from "../src/components/LogPane.jsx";
 import HistorySidebar from "../src/components/HistorySidebar.jsx";
 import MapView from "../src/components/MapView.jsx";
-import { parseAssignment } from "../src/outlines.js";
+import { parseAssignment, normalizeOutlines } from "../src/outlines.js";
 import { summarize } from "../server/runner.js";
 
 // Run from web/ — the bundled copy lives elsewhere, so anchor on cwd.
@@ -42,8 +42,10 @@ const ratchetSeed = runs
   .find((s) => s.metrics?.ratchet);
 
 // Real outlines and a real plan, so the SVG map is exercised for real.
-const outlines = JSON.parse(
-  fs.readFileSync(path.resolve(process.cwd(), "..", "files", "iowa_counties.geojson"), "utf8")
+const outlines = normalizeOutlines(
+  JSON.parse(fs.readFileSync(
+    path.resolve(process.cwd(), "..", "files", "iowa_counties.geojson"), "utf8")),
+  "counties"
 );
 const assignment = parseAssignment(
   fs.readFileSync(path.join(OUT, record.id, path.basename(best.files.csv)), "utf8")
@@ -105,12 +107,16 @@ const mapHtml = renderToStaticMarkup(
 );
 const paths = (mapHtml.match(/<path/g) || []).length;
 const k = best.metrics.k;
-const expected = outlines.counties.length + k; // one per county + one per district edge
+// One hit path per unit, one fill per district, and one district outline:
+// every boundary segment is concatenated into a single `d`, so it stays one
+// path however many districts there are.
+const expected = outlines.shapes.length + k + 1;
 if (paths !== expected) {
   failed++;
   console.log(`  FAIL MapView drew ${paths} paths, expected ${expected}`);
 } else {
-  console.log(`  ok   MapView geometry            ${paths} paths (99 counties + ${k} districts)`);
+  console.log(`  ok   MapView geometry            ${paths} paths ` +
+    `(${outlines.shapes.length} counties + ${k} districts + 1 outline)`);
 }
 if (/NaN|undefined/.test(mapHtml)) {
   failed++;

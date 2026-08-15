@@ -1,6 +1,10 @@
 // Mounts MapCard in a DOM with fetch answering from the real files, so the
 // effect chain (load outlines -> load plan -> draw SVG) is exercised end to end.
 // Server-side rendering cannot cover this: useEffect never runs there.
+//
+// Outlines are loaded here and passed down, which is what App does. MapCard
+// used to fetch its own; when that moved up, this kept rendering it without
+// the prop and every assertion failed on an empty SVG.
 import fs from "node:fs";
 import path from "node:path";
 import { JSDOM, VirtualConsole } from "jsdom";
@@ -60,12 +64,17 @@ global.fetch = async (url) => {
 
 const { createRoot } = await import("react-dom/client");
 const { default: MapCard } = await import("../src/components/MapCard.jsx");
+const { loadOutlines } = await import("../src/outlines.js");
 const { createElement } = await import("react");
 const { act } = await import("react");
 
+const outlines = await loadOutlines("counties");
+
 const root = createRoot(document.getElementById("root"));
 await act(async () => {
-  root.render(createElement(MapCard, { record, seed, countyLabels: true }));
+  root.render(createElement(MapCard, {
+    record, seed, countyLabels: true, outlines, countyOutlines: outlines,
+  }));
 });
 await act(async () => {
   await new Promise((r) => setTimeout(r, 300));
@@ -75,7 +84,10 @@ const html = document.getElementById("root").innerHTML;
 const svgs = document.querySelectorAll("svg").length;
 const paths = document.querySelectorAll("svg path").length;
 const k = seed.metrics.k;
-const expected = 99 + k;
+// One hit path per county, one fill per district, and one outline: every
+// district-boundary segment is concatenated into a single `d`, so it is one
+// path however many districts there are.
+const expected = 99 + k + 1;
 
 console.log(`run:      ${path.basename(runDir)} seed ${seed.seed}`);
 console.log(`svg:      ${svgs}`);
