@@ -3,13 +3,19 @@ import { IOWA_TOTAL, preflight, int, unitForK, COUNTY_LIMIT, budgetFor } from ".
 // Iowa's three real districting jobs. Picking one sets the district count and
 // a legal tolerance together, because the two are not independent: the 1%
 // ceiling is a percentage of an ideal that k determines.
+// Every mode names its own precision. Only State House used to, so the other
+// two inherited whatever was left behind: picking State House and then State
+// Senate ran on 175,199 blocks while the panel and the history entries both
+// said precincts.
 const MODES = [
   {
     id: "congress", label: "Congress", k: 4, timeLimit: 300,
+    precision: "precincts",
     blurb: "4 US House districts from whole counties",
   },
   {
     id: "senate", label: "State Senate", k: 50, timeLimit: 300,
+    precision: "precincts",
     blurb: "50 districts, drawn from precincts",
   },
   {
