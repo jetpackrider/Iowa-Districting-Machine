@@ -93,5 +93,22 @@ check("Senate then blocks by hand -> budget", current.timeLimit, 900);
 await selectPrecision("precincts");
 check("and back to precincts -> precision", current.precision, "precincts");
 
+// Nesting is not a checkbox any more: art. III §35 requires it, and it is
+// what makes k=100 solvable at all. Nothing in the panel may offer it.
+const nestingBoxes = [...document.querySelectorAll("input[type=checkbox]")]
+  .filter((b) => (b.closest("label")?.textContent || "").toLowerCase().includes("nest"));
+check("no nesting checkbox is offered", nestingBoxes.length, 0);
+
+// And the server has to force it regardless of what params carry.
+const { normalizeParams } = await import("../server/runner.js");
+if (typeof normalizeParams === "function") {
+  const forced = normalizeParams({ k: 100, precision: "blocks", nested: false });
+  check("server forces nesting at k=100", forced.nested, true);
+  const odd = normalizeParams({ k: 15, precision: "blocks", nested: true });
+  check("server cannot nest an odd k", odd.nested, false);
+} else {
+  console.log("  note server param normaliser is not exported; skipped");
+}
+
 console.log(failed ? `\n${failed} failure(s)` : "\nmodes fully determine the job");
 process.exit(failed ? 1 : 0);

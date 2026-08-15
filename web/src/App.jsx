@@ -28,6 +28,10 @@ const DEFAULTS = {
   diminishingReturns: false,
   blocks: false,
   precision: "precincts",
+  // The server decides this now — it is required wherever it applies, not a
+  // caller's choice — so this is only what the panel reports. Reopening an
+  // older run can still drop a stale nested:false in here, and it no longer
+  // changes what gets drawn.
   nested: true,
   keepCitiesWhole: false,
   buildUpward: false,

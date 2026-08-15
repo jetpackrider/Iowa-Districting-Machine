@@ -169,7 +169,13 @@ export function normalizeParams(raw = {}) {
     unit,
     precision,
     keepCitiesWhole: legislative && unit === "blocks" && raw.keepCitiesWhole === true,
-    nested: legislative && k % 2 === 0 && raw.nested === true,
+    // Always on where it applies, never a caller's choice. Art. III §35 makes
+    // it a requirement rather than a preference, and it is also what makes the
+    // search work: nested, k=100 solves in 300 seconds, and without it the
+    // bisection dies at depth 4 no matter how large the budget. A run that
+    // picked up nested:false — by reopening an older run from history, say —
+    // failed for a reason nobody could see in the panel.
+    nested: legislative && k % 2 === 0,
     // Opt in, not out. This defaulted to on, so a caller that simply did not
     // mention it — which is every caller now that the checkbox is hidden
     // behind the LAB switch — got the experimental builder and a map 65,000

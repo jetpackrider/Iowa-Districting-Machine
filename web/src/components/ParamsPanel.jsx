@@ -168,19 +168,28 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
 
       {precinct ? (
         <>
-          <label
-            className="check"
-            title="Iowa's constitution (art. III sec. 35) says each state senate district is made of exactly two state house districts. With this on, the senate map is drawn first and each of its districts is halved, so the two maps nest. Without it the house map is drawn on its own and will not line up with any senate map. Needs an even number of districts."
-          >
-            <input type="checkbox" checked={params.nested} onChange={set("nested")} />
-            <span>Nest house districts in senate districts</span>
-          </label>
-          {params.nested && k % 2 ? (
-            <p className="note note-warn">
-              Nesting needs an even number of districts; {k} cannot be split
-              into pairs.
+          {/* Not a choice. Art. III §35 requires each senate district to be
+              exactly two house districts, so a k=100 map without nesting is
+              not a lesser Iowa House map — it is not one at all. It is also
+              what makes the search work: nested, k=100 lands in 300 seconds;
+              unnested it dies at bisection depth 4 whatever the budget. As a
+              checkbox it could be turned off, or silently inherited as off
+              from a run reopened out of history, and the failure that
+              followed looked like the map was impossible. */}
+          {k % 2 === 0 ? (
+            <p className="note">
+              Districts are drawn in nested pairs: the {k / 2} senate districts
+              first, then each halved. Iowa Const. art. III §35 requires every
+              senate district to be exactly two house districts.
             </p>
-          ) : null}
+          ) : (
+            <p className="note note-warn">
+              Nesting needs an even number of districts, so {k} is drawn
+              without it. Iowa Const. art. III §35 requires each senate
+              district to be exactly two house districts, which {k} cannot
+              form — this map would not line up with any senate map.
+            </p>
+          )}
 
           {params.experimental ? (
             <>
