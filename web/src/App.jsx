@@ -36,6 +36,7 @@ const DEFAULTS = {
   // changes what gets drawn.
   nested: true,
   keepCitiesWhole: false,
+  allowCountySplits: false,
   buildUpward: false,
   experimental: false,
 };
@@ -174,7 +175,12 @@ export default function App() {
       // run from history leaves "Congress, k=4" selected beside a hundred-
       // district map — and pressing Generate would draw something else again.
       if (rec?.params) {
-        setParams((p) => ({ ...p, ...rec.params }));
+        // `unit` is derived from k, not chosen, and the server records it on
+        // every run. Copying it back turned the next congressional run into a
+        // block-drawn map that split counties, because a k=100 run had left
+        // unit:"blocks" behind. Only settings come back.
+        const { unit, ...settings } = rec.params;
+        setParams((p) => ({ ...p, ...settings }));
       }
       // Paint immediately from the fetch, then attach the stream: live runs keep
       // updating, finished ones just replay and close.

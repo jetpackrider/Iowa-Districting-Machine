@@ -81,7 +81,7 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       ...(m.precision ? { precision: m.precision } : {}),
       // Cities are only visible at block precision, so a mode that drops back
       // to precincts drops the option that depends on them.
-      ...(m.precision === "blocks" ? {} : { keepCitiesWhole: false }),
+      ...(m.id === "congress" ? { keepCitiesWhole: false } : {}),
     }));
   const activeMode = MODES.find((m) => m.k === k)?.id ?? null;
 
@@ -166,6 +166,29 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         </div>
       ) : null}
 
+      {!precinct ? (
+        <>
+          <label
+            className="check"
+            title="Congressional districts must be built from whole counties — the Iowa Constitution does not allow splitting them — so this is off and should stay off for any map you mean to take seriously. It exists because the arithmetic is worth being able to look at: at six districts or fewer, what does allowing a split buy?"
+          >
+            <input
+              type="checkbox"
+              checked={!!params.allowCountySplits}
+              onChange={set("allowCountySplits")}
+            />
+            <span>Allow county splits <em>(not legal here)</em></span>
+          </label>
+          {params.allowCountySplits ? (
+            <p className="note note-warn">
+              A congressional map that divides a county is not one Iowa could
+              adopt. This draws from {params.precision === "blocks" ? "census blocks" : "precincts"} instead
+              of whole counties.
+            </p>
+          ) : null}
+        </>
+      ) : null}
+
       {precinct ? (
         <>
           {/* Not a choice. Art. III §35 requires each senate district to be
@@ -248,8 +271,10 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
           </label>
           {params.keepCitiesWhole ? (
             <p className="note">
-              Uses census blocks, the only unit that knows where city limits
-              are. Slower — expect minutes rather than seconds.
+              At census block precision this holds every city that fits in one
+              district whole. At precinct precision it holds whole the city
+              holding the majority of each precinct\u2019s people, which keeps
+              most of a city together but cannot follow a city limit exactly.
             </p>
           ) : null}
         </>
@@ -271,10 +296,7 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
               setParams((p) => ({
                 ...p,
                 precision: e.target.value,
-                // Cities are invisible at precinct precision, so dropping to
-                // precincts drops the option that depends on them.
-                keepCitiesWhole:
-                  e.target.value === "blocks" ? p.keepCitiesWhole : false,
+                keepCitiesWhole: p.keepCitiesWhole,
                 timeLimit: budgetFor(e.target.value, p.timeLimit),
               }))
             }

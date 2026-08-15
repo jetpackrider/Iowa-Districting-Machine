@@ -50,6 +50,20 @@ import time
 
 PENALTY_WEIGHT = 1000.0   # people-equivalent cost of 1 km of district perimeter
 SHAPE_WEIGHT = 1000.0     # puts shape_cost on the same scale as perimeter in km
+# Dispersion is measured and reported, not optimised against. It is a real and
+# complementary signal -- on one map a district scored 0.368 Polsby-Popper and
+# 0.928 dispersion (tight, ragged edge) while another scored 0.381 and 0.623
+# (smooth edge, drawn out), so the boundary measure alone does not see a long
+# smooth ribbon, which is exactly what bisection likes to produce.
+#
+# But putting it in the objective made every map worse, measured at weight 400
+# against weight 0 over three seeds: perimeter rose on all three (7,013 ->
+# 7,648 km, 6,510 -> 7,467, 6,384 -> 7,040), mean Polsby-Popper fell, and mean
+# dispersion itself fell (0.551 -> 0.506). score() runs in the anneal inner
+# loop, so a term that costs anything buys fewer iterations, and fewer
+# iterations lose more than a better objective wins. Raise this only alongside
+# a longer budget, and check the same A/B before believing it helped.
+DISPERSION_WEIGHT = 0.0
 CAP_WEIGHT = 20_000.0     # ratchet ceiling: strong enough that the cap binds
 IOWA_TOTAL = 3_190_369
 
@@ -241,6 +255,29 @@ class Iowa:
         self.total = sum(self.pop)
         self.idx = {n: i for i, n in enumerate(self.names)}
         self.state_perim = sum(self.perim)
+
+        # The precinct table predates city awareness, and rebuilding it needs
+        # the TIGER shapefiles it was made from. Every block knows its
+        # precinct and its city, so a precinct's city is the one holding most
+        # of its people -- derived here rather than rebuilt there, which makes
+        # holding cities whole work at precinct precision from the shipped
+        # files alone. City limits do not follow precinct lines, so a precinct
+        # straddling a limit is assigned wholesale to the city holding its
+        # majority; block-level measurement afterwards reports what that cost.
+        if unit == "precincts" and not any(self.city):
+            votes = {}
+            bpath = os.path.join(datadir, "iowa_blocks.csv")
+            if os.path.exists(bpath):
+                with open(bpath) as fh:
+                    for row in csv.DictReader(fh):
+                        if not row.get("city"):
+                            continue
+                        v = votes.setdefault(row["precinct"], {})
+                        v[row["city"]] = v.get(row["city"], 0) + int(row["population"])
+                for i, name in enumerate(self.names):
+                    v = votes.get(name)
+                    if v:
+                        self.city[i] = max(v, key=v.get)
 
         adj = [[] for _ in range(self.n)]
         self.blen = {}
@@ -444,6 +481,16 @@ class Plan:
         # in pairs, so these reproduce the dissolved-polygon area and perimeter
         # without any geometry library.
         self.darea = [sum(ia.area[c] for c in m) for m in self.mem]
+        # Area-weighted first and second moments, kept incrementally for the
+        # same reason area and perimeter are: score() runs in the anneal inner
+        # loop, and recomputing a centroid over every member each call is O(n)
+        # per move -- survivable on 99 counties, fatal on 175,199 blocks.
+        # Parallel-axis lets the second moment about the district's own centre
+        # be recovered from these three sums in constant time.
+        self.dax = [sum(ia.area[c] * ia.x[c] for c in m) for m in self.mem]
+        self.day = [sum(ia.area[c] * ia.y[c] for c in m) for m in self.mem]
+        self.dar = [sum(ia.area[c] * (ia.x[c] ** 2 + ia.y[c] ** 2) for c in m)
+                    for m in self.mem]
         self.dperim_sum = [sum(ia.perim[c] for c in m) for m in self.mem]
         self.dinternal = [0.0] * k
         for (i, j), km in ia.blen.items():
@@ -476,6 +523,51 @@ class Plan:
             return 0.0
         return 4 * math.pi * self.darea[d] / (p * p)
 
+    def moment(self, d):
+        """Dispersion compactness: how tightly a district's people sit together.
+
+        Polsby-Popper answers a different question than it looks like it does.
+        It is a ratio of area to perimeter, so it punishes a ragged edge and
+        is almost blind to a district that is smooth but long -- and a smooth
+        200 km ribbon is exactly the shape a bisection likes to produce. Reock
+        catches that, but it needs a minimum enclosing circle around real
+        geometry, so it is unavailable at block precision where there are no
+        outlines to enclose.
+
+        This is the moment-of-inertia measure, which needs only what every
+        unit table already carries: a centroid, a population and an area. It
+        compares a district's population-weighted second moment about its own
+        centre against the second moment of a disc of the same area holding
+        the same people. A disc scores 1; anything drawn out scores lower,
+        however tidy its edges.
+        """
+        total = self.darea[d]
+        if total <= 0 or not self.mem[d]:
+            return 0.0
+        cx, cy = self.dax[d] / total, self.day[d] / total
+        # Parallel axis: E[r^2] about the centroid, in km^2 -- the tables hold
+        # metres, so scale once.
+        second = (self.dar[d] / total - cx * cx - cy * cy) / 1e6
+        if second <= 0:
+            return 1.0
+        # A disc of area A has mean squared radius A / (2*pi), and the disc
+        # minimises it for a given area, so the ratio never exceeds 1 except
+        # through centroid error on coarse units -- which the clamp absorbs
+        # rather than conceals.
+        ideal_second = self.darea[d] / (2 * math.pi)
+        return min(1.0, ideal_second / second)
+
+    def dispersion_cost(self, power=None):
+        """Power mean of 1/moment, matching how shape_cost treats 1/PP."""
+        p = self.shape if power is None else power
+        if p is None:
+            p = 1.0
+        terms = []
+        for d in range(self.k):
+            m = self.moment(d)
+            terms.append(1e6 if m <= 0 else 1.0 / m)
+        return (sum(t ** p for t in terms) / self.k) ** (1.0 / p)
+
     def shape_cost(self, power=None):
         """Power mean of 1/PP over districts. Lower is more compact.
 
@@ -499,12 +591,17 @@ class Plan:
     def score(self, target, mode, ideal):
         excess = max(0.0, self.violation(mode, ideal) - target)
         s = PENALTY_WEIGHT * excess
+        # Dispersion applies on both branches. It used to sit only on the
+        # shape branch, and self.shape is None on the ordinary path, so the
+        # term was unreachable and an A/B against weight zero came back
+        # byte-identical.
+        disp = DISPERSION_WEIGHT * self.dispersion_cost()
         if self.shape is None:
-            return s + self.perimeter_km
+            return s + self.perimeter_km + disp
         cost = self.shape_cost()
         if self.cap is not None:
             s += CAP_WEIGHT * max(0.0, cost - self.cap)
-        return s + SHAPE_WEIGHT * cost
+        return s + SHAPE_WEIGHT * cost + disp
 
     def _shift(self, c, d_new):
         ia, d_old = self.ia, self.asg[c]
@@ -522,6 +619,14 @@ class Plan:
         self.dp[d_new] += ia.pop[c]
         self.darea[d_old] -= ia.area[c]
         self.darea[d_new] += ia.area[c]
+        ax, ay = ia.area[c] * ia.x[c], ia.area[c] * ia.y[c]
+        ar = ia.area[c] * (ia.x[c] ** 2 + ia.y[c] ** 2)
+        self.dax[d_old] -= ax
+        self.dax[d_new] += ax
+        self.day[d_old] -= ay
+        self.day[d_new] += ay
+        self.dar[d_old] -= ar
+        self.dar[d_new] += ar
         self.dperim_sum[d_old] -= ia.perim[c]
         self.dperim_sum[d_new] += ia.perim[c]
         self.asg[c] = d_new
@@ -1553,18 +1658,55 @@ def measure(ia: Iowa, plan: Plan, geo=None):
         # a district the second number is not zero and the difference is the
         # only part the search is answerable for.
         if any(ia.city):
-            cities = {}
+            # Counted the same way protection defines a city, or the two
+            # disagree and the report blames the map for divisions no map
+            # made. A city's unit of account is its largest connected run
+            # inside one county: a piece across a county line is divided by a
+            # boundary nobody chose, and a detached exclave cannot be joined
+            # to the main body without breaking contiguity. city_groups
+            # excludes both from what it protects, so both are excluded here
+            # from what it is judged on. Every remaining division is one the
+            # search actually chose to make.
+            cores, strays = {}, {}
+            by_city = {}
             for c in range(ia.n):
                 if ia.city[c]:
-                    cities.setdefault(ia.city[c], set()).add(plan.asg[c])
+                    by_city.setdefault((ia.city[c], ia.county[c]), []).append(c)
+            for (name, _county), nodes in by_city.items():
+                comps = sorted(ia.components(nodes),
+                               key=lambda g: -sum(ia.pop[c] for c in g))
+                cores.setdefault(name, []).append(comps[0])
+                for exclave in comps[1:]:
+                    strays.setdefault(name, []).extend(exclave)
+
+            cities = {}
+            for name, core_list in cores.items():
+                # One entry per county core, so a city spanning a county line
+                # is two things to keep whole rather than one thing to blame.
+                for i, core in enumerate(core_list):
+                    key = name if len(core_list) == 1 else f"{name} #{i + 1}"
+                    cities[key] = {plan.asg[c] for c in core}
+
             floor = minimum_city_pieces(ia, max(plan.dp))
             st["city_splits"] = sum(1 for ds in cities.values() if len(ds) > 1)
             st["cities_total"] = len(cities)
             st["city_pieces"] = sum(len(ds) - 1 for ds in cities.values())
             st["city_pieces_floor"] = sum(v - 1 for v in floor.values())
+            st["city_exclave_units"] = sum(len(v) for v in strays.values())
+            # The core count above is what protection promises and so what it
+            # is fairly judged on. But a reader thinks of West Des Moines as
+            # one city, not as a Polk core and a Dallas core, so the plain
+            # statewide count rides along -- otherwise "0 divided" would be
+            # true of the thing measured and misleading about the map.
+            whole_city = {}
+            for c in range(ia.n):
+                if ia.city[c]:
+                    whole_city.setdefault(ia.city[c], set()).add(plan.asg[c])
+            st["city_splits_statewide"] = sum(
+                1 for ds in whole_city.values() if len(ds) > 1)
             st["cities_over_floor"] = sorted(
                 name for name, ds in cities.items()
-                if len(ds) > floor.get(name, 1))
+                if len(ds) > floor.get(name.split(" #")[0], 1))
     return st
 
 
@@ -1962,7 +2104,12 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
 COUNTY_SPLIT_PENALTY = 6.0   # how much dearer an intra-county cut is
 CITY_SPLIT_PENALTY = 4.0     # and again inside a city, on top of that
 CITY_AWARE_SWEEP = True      # sweep whole cities; off only to measure its worth
-CITY_LOCK_SHARE = 0.35       # largest city, as a share of a district, worth locking
+# A locked city is an indivisible node, so the coarsest thing worth locking is
+# one whole district's population of city -- smaller ceilings pre-release
+# cities the ladder would only have to release later anyway. What makes a lock
+# too strong is not a big city on its own but several sharing a region, and
+# that is what the release ladder below decides rather than this ceiling.
+CITY_LOCK_SHARE = 1.0
 # What one divided county or city costs the exact splitters, against a
 # tie-break of one unit moved. Large enough that the count dominates, since
 # §42.4(3) counts subdivisions divided and is indifferent to how far in.
@@ -3461,7 +3608,7 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
         sen_ideal = ia.total / k_sen
         sen_hi = sen_ideal + target
         sen_groups, _ = city_groups(ia, sen_hi,
-                                    cap=CITY_LOCK_SHARE * sen_ideal,
+                                    cap=hi,
                                     verbose=verbose)
         sen_sub = ia.contract(sen_groups)
         if verbose:
@@ -3536,7 +3683,7 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     # Only lock cities up to this share of a district. Above it the node is
     # too coarse to land the population window on; below it there is always
     # unincorporated land or a smaller town nearby to absorb the remainder.
-    groups, oversized = city_groups(ia, hi, cap=CITY_LOCK_SHARE * ideal, verbose=verbose)
+    groups, oversized = city_groups(ia, hi, cap=hi, verbose=verbose)
     groups.sort(key=lambda g: -sum(ia.pop[c] for c in g))
 
     solver = solve_nested if nested else solve_by_bisection
@@ -3575,12 +3722,23 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
             print("  nested solve failed; trying non-nested with city sweep")
 
     # Non-nested path: lock cities at the target k directly.
-    lock_share = 0.45
-    lock_deadline = time.time() + seconds * lock_share
+    #
+    # The ladder used to hand every rung the same remaining slice, so at
+    # precinct resolution -- where the baseline solve takes 2 seconds and the
+    # slice allowed 15 -- it exhausted the whole lock budget on a few wide
+    # rungs, gave up, and unlocked every city at once. The map then shredded
+    # whatever it fell on, which is what a user sees as the option "not
+    # working". Each rung gets the smaller of its fair share of what is left
+    # and a multiple of the fastest observed solve, so narrow rungs stay cheap
+    # and the ladder can actually climb.
     deadline = time.time() + seconds
     released = 0
+    attempts = 0
+    fastest = None
+    rungs = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256]
     while True:
-        if time.time() > lock_deadline:
+        remaining_lock = deadline - time.time()
+        if remaining_lock <= 1 or released >= len(groups):
             if verbose:
                 print("  holding every city whole did not converge; falling "
                       "back to minimising splits")
@@ -3608,13 +3766,39 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
         # gives every unit its own group, which is the identity and keeps
         # parent_index available for the expansion below.
         sub = ia.contract(active)
+        rungs_left = max(1, len(rungs) - rungs.index(released) if released in rungs else 1)
+        slice_s = remaining_lock / rungs_left
+        if fastest is not None:
+            slice_s = min(slice_s, max(fastest * 3, 5.0))
         if verbose:
             print(f"  {len(active):,} cities locked"
                   + (f", {released} released" if released else "")
-                  + f" -> {sub.n:,} nodes")
-        asg_sub, info = solver(sub, k, target, mode, seed,
-                               lock_deadline - time.time(), workers, radius,
-                               verbose=False)
+                  + f" -> {sub.n:,} nodes"
+                  + (f" ({slice_s:.0f}s)" if released else ""))
+        # One rung, several seeds. A rung that fails does so in about a
+        # second -- the bisection provably cannot cut the region it reached,
+        # which is a property of that seed's first split, not of the lock --
+        # while a rung that succeeds takes ~30s. So failing seeds are nearly
+        # free and trying them is what lets a hard-but-possible lock like
+        # Des Moines at k=7 be held: 2 of 12 seeds find it, and stopping at
+        # the first failure would release it forever.
+        asg_sub = None
+        t0 = time.time()
+        # Full lock is where the hard-but-possible cases live, and a failing
+        # attempt costs a second. The top rung gets the most tries.
+        for attempt in range(6 if released == 0 else 3):
+            if time.time() + 2 > deadline:
+                break
+            asg_sub, info = solver(sub, k, target, mode, seed + attempt,
+                                   slice_s, workers, radius, verbose=False)
+            attempts += 1
+            if asg_sub is not None:
+                break
+        took = time.time() - t0
+        if asg_sub is not None:
+            fastest = took if fastest is None else min(fastest, took)
+        elif fastest is None or took < fastest:
+            fastest = took
         if asg_sub is not None:
             asg = [0] * ia.n
             for g in range(sub.n):
@@ -3631,11 +3815,8 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
             info["cities_locked"] = len(active)
             info["cities_oversized"] = oversized
             return asg, info
-        if released >= len(groups):
-            released = len(groups)
-            lock_deadline = 0     # nothing left to release; take the fallback
-            continue
-        released = min(len(groups), max(1, released * 2))
+        nxt = [r for r in rungs if r > released]
+        released = nxt[0] if nxt else len(groups)
         if verbose:
             print(f"  no legal map; releasing the {released} largest "
                   f"cit{'y' if released == 1 else 'ies'} and retrying")
@@ -3830,8 +4011,7 @@ def main(argv=None):
                     help="do not divide a city that fits inside one district. "
                          "§42.4(3) asks for as few divided cities as possible; "
                          "this enforces it, releasing the largest cities only "
-                         "where no legal map exists otherwise. Needs --unit "
-                         "blocks, the only unit that knows city boundaries")
+                         "where no legal map exists otherwise")
     ap.add_argument("--nested", action="store_true",
                     help="draw the senate map first and halve each of its "
                          "districts, as Iowa Const. art. III §35 requires of "
@@ -3950,9 +4130,13 @@ def main(argv=None):
             print(f"block memory: {len(blocks)} blocks from co-occurrence data "
                   f"(reducing seed from {ia.n} entities)")
 
+    # City boundaries are known wherever this can run: blocks carry them
+    # directly, and at precincts they are derived from the block table by
+    # majority vote. Only an absent block table stops this, which for the
+    # precinct data that ships never happens.
     if args.keep_cities_whole and not any(ia.city):
         print("\nwarning: --keep-cities-whole needs city boundaries, which "
-              f"only --unit blocks carries. Ignoring it for {ia.unit}.\n")
+              f"were not available at {ia.unit} precision. Ignoring it.\n")
         args.keep_cities_whole = False
 
     if args.bisect:
@@ -4063,6 +4247,8 @@ def main(argv=None):
     st = measure(ia, plan, geo)
     st["shape_power"] = args.shape_power if args.ratchet else None
     st["shape_cost"] = plan.shape_cost(args.shape_power)
+    st["moment"] = [plan.moment(d) for d in range(k)]
+    st["moment_mean"] = sum(st["moment"]) / k if k else 0.0
     st["compactness_floor"] = compactness_floor(k)
     st["meets_floor"] = legal and min(st["polsby_popper"]) >= st["compactness_floor"]
     if ratchet_info is not None:
@@ -4094,6 +4280,10 @@ def main(argv=None):
             floor = st["city_pieces_floor"]
             print(f"city splits        {st['city_splits']} of "
                   f"{st['cities_total']} [42.4(3) counts cities too]")
+            wide = st.get("city_splits_statewide")
+            if wide is not None and wide != st["city_splits"]:
+                print(f"                   ({wide} cities reach two districts "
+                      f"counting a county-line city as one)")
             print(f"city cuts          {st['city_pieces']} "
                   f"(arithmetic floor {floor}; a city bigger than a district "
                   f"cannot be whole)")

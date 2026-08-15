@@ -41,6 +41,10 @@ export default function Metrics({ seed, unit }) {
   // always present. Reock still needs a bounding circle from geopandas.
   const hasShape = Array.isArray(m.polsby_popper);
   const hasReock = Array.isArray(m.reock);
+  // Dispersion: how tightly a district sits around its own centre. Polsby-
+  // Popper is a boundary measure and is nearly blind to a district that is
+  // smooth but drawn out, which is the shape recursive bisection produces.
+  const hasMoment = Array.isArray(m.moment);
   // A legislative map's building block is the precinct, so the per-district
   // member count and the length-width note both describe precincts, not
   // counties. Older runs have no unit recorded and were all county maps.
@@ -123,6 +127,7 @@ export default function Metrics({ seed, unit }) {
             <th className="num">{blocks ? "Blocks" : precinct ? "Precincts" : "Counties"}</th>
             <th className="num">L−W km</th>
             {hasShape ? <th className="num">Polsby-Popper</th> : null}
+            {hasMoment ? <th className="num">Dispersion</th> : null}
             {hasReock ? <th className="num">Reock</th> : null}
           </tr>
         </thead>
@@ -142,6 +147,7 @@ export default function Metrics({ seed, unit }) {
                   {dec(m.polsby_popper[i])}
                 </td>
               ) : null}
+              {hasMoment ? <td className="num">{dec(m.moment[i])}</td> : null}
               {hasReock ? <td className="num">{dec(m.reock[i])}</td> : null}
             </tr>
           ))}

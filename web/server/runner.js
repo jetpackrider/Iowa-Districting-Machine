@@ -155,12 +155,19 @@ export function normalizeParams(raw = {}) {
   // against a House district of 31,904, so at k=100 a cut has to land in a
   // window narrower than one precinct and often cannot; blocks average 18.
   const precision = raw.precision === "blocks" ? "blocks" : "precincts";
-  const unit =
-    raw.unit === "precincts" || raw.unit === "counties" || raw.unit === "blocks"
-      ? raw.unit
-      : k >= COUNTY_LIMIT + 1
-        ? precision
-        : "counties";
+  // The unit is derived from k, never taken from the caller. It used to be
+  // honoured when given, and the server stores it on every run -- so opening a
+  // k=100 block run from history put unit:"blocks" into the panel's params,
+  // and the next congressional run was drawn from census blocks and split
+  // counties. Iowa's constitution does not allow that for congressional
+  // districts, and nothing in the UI said it had happened.
+  //
+  // Below the county limit the answer is whole counties unless the caller
+  // asks otherwise in as many words, which is a study option rather than a
+  // legal one.
+  const allowCountySplits = raw.allowCountySplits === true;
+  const unit = k >= COUNTY_LIMIT + 1 || allowCountySplits ? precision : "counties";
+
   // Both are legislative-only. Cities are known to the block table alone, and
   // nesting is a rule about the two legislative chambers, so neither is
   // offered for a congressional map.
@@ -169,7 +176,11 @@ export function normalizeParams(raw = {}) {
     k,
     unit,
     precision,
-    keepCitiesWhole: legislative && unit === "blocks" && raw.keepCitiesWhole === true,
+    allowCountySplits,
+    // Cities are known to the block table and, at precincts, derived from it by
+// majority vote -- so protection is offered at both legislative precisions.
+// A congressional map is whole counties and never sees this.
+keepCitiesWhole: legislative && unit !== "counties" && raw.keepCitiesWhole === true,
     // Always on where it applies, never a caller's choice. Art. III §35 makes
     // it a requirement rather than a preference, and it is also what makes the
     // search work: nested, k=100 solves in 300 seconds, and without it the
@@ -448,7 +459,12 @@ export class RunManager {
     const dir = path.join(OUT_ROOT, record.id);
     const queue = [...record.seeds];
     const width = Math.min(params.concurrency, queue.length);
-    const maxAttempts = params.seedCount * 4; // allow retries for duplicates
+    // One retry per duplicate, and a retry that is itself a duplicate does not
+    // get another. Four attempts per seed meant a 12-seed run could grow to
+    // fifty, which is mostly the same map found again: when seeds keep
+    // colliding the search has run out of distinct answers, and spending
+    // fifteen more minutes proving that helps nobody.
+    const maxAttempts = params.seedCount * 2;
     let nextSeedNum = params.seed + params.seedCount;
     const seenKeys = new Set(); // canonical partition keys of unique legal maps
 
@@ -489,11 +505,13 @@ export class RunManager {
           (s) => s.status !== "queued" && s.status !== "running"
         ).length;
 
-        if (slot.status === "duplicate" && uniqueLegal < params.seedCount &&
+        if (slot.status === "duplicate" && !slot.isRetry &&
+            uniqueLegal < params.seedCount &&
             totalDone < maxAttempts && !held.cancelled) {
           const newSlot = {
             seed: nextSeedNum++,
             status: "queued",
+            isRetry: true,
             exitCode: null,
             elapsedMs: null,
             derived: null,
