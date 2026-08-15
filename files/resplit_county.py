@@ -286,8 +286,16 @@ def seeded_attempts(ia, asg, inside, districts, totals, max_range, rng, tries=16
     for d in districts:
         strip = [u for u in inside
                  if any(v not in inside_set and asg[v] == d for v in ia.adj[u])]
-        if strip:
-            seeds_by_district[d] = strip
+        if not strip:
+            # Wholly inside the county: there is no border with itself to seed
+            # from, so start at the most buried unit it currently holds and let
+            # it grow outwards from there.
+            own = [u for u in inside if asg[u] == d]
+            if not own:
+                continue
+            strip = [max(own, key=lambda u: sum(
+                1 for v in ia.adj[u] if v in inside_set and asg[v] == d))]
+        seeds_by_district[d] = strip
     if len(seeds_by_district) < 2:
         return []
 
@@ -340,12 +348,13 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
     for node, d in anchor_of.items():
         anchors_by_district.setdefault(d, []).append(node)
 
-    stranded = [d + 1 for d in districts if d not in anchors_by_district]
-    if stranded:
-        # The district exists only inside this county, so there is nothing
-        # outside to stay attached to and no anchor to hold it in place.
-        report["status"] = f"district(s) {stranded} lie entirely inside {county}"
-        return list(asg), report
+    # A district with no anchor lives entirely inside this county, which is
+    # ordinary in a big one: at k=100 fifteen of the sixteen districts touching
+    # Polk are wholly within it. Such a district has nothing outside to stay
+    # attached to, so connectedness is simply a question about its own units,
+    # which is what an empty anchor list already means below.
+    interior = [d for d in districts if d not in anchors_by_district]
+    report["interior_districts"] = [d + 1 for d in interior]
 
     # District totals across the whole state. Only the county's share can
     # move, so the rest is a constant the window is measured against.
@@ -364,6 +373,59 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
             if not connected(adj, members):
                 return False
         return True
+
+    # Precinct membership per district, kept up to date so the penalty does not
+    # need a pass over the county every time a single unit is considered.
+    # Rebuilt for each candidate: the counters describe whatever assignment is
+    # being polished, not the one the county started with.
+    pmix = {}
+
+    def rebuild_pmix(state):
+        pmix.clear()
+        if ia.parent is None:
+            return
+        for u in inside:
+            m = pmix.setdefault(ia.parent[u], {})
+            m[state[u]] = m.get(state[u], 0) + 1
+
+    def cuts_now():
+        return sum(1 for m in pmix.values() if len(m) > 1)
+
+    def apply_pmix(u, d_old, d_new):
+        if ia.parent is None:
+            return
+        m = pmix[ia.parent[u]]
+        m[d_old] -= 1
+        if m[d_old] == 0:
+            del m[d_old]
+        m[d_new] = m.get(d_new, 0) + 1
+
+    def delta(state, u, d_new):
+        """Change in objective from moving `u`, without rescoring the county.
+
+        Polk is 8,475 blocks and 25,000 edges; rescoring per candidate move
+        made the search too slow to finish a sweep, so only the edges at `u`
+        and the precinct `u` belongs to are touched.
+        """
+        d_old = state[u]
+        change = 0.0
+        for v in ia.adj[u]:
+            km = ia.blen[(u, v)]
+            was = state[v] != d_old
+            now = state[v] != d_new
+            if v == u:
+                continue
+            change += (km if now else 0.0) - (km if was else 0.0)
+        if precinct_penalty and ia.parent is not None:
+            m = pmix[ia.parent[u]]
+            before = len(m) > 1
+            after_m = dict(m)
+            after_m[d_old] -= 1
+            if after_m[d_old] == 0:
+                del after_m[d_old]
+            after_m[d_new] = after_m.get(d_new, 0) + 1
+            change += precinct_penalty * ((len(after_m) > 1) - before)
+        return change
 
     def score(state):
         return cut_km(ia, state, edges) + precinct_penalty * precincts_cut(ia, state, inside)
@@ -403,7 +465,6 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
         while range_of(cur_totals) > max_range and time.time() < stop_at:
             hi = max(districts, key=lambda d: cur_totals[d])
             lo = min(districts, key=lambda d: cur_totals[d])
-            before = score(state)
             best = None
             for u in inside:
                 if state[u] != hi or ia.pop[u] == 0:
@@ -415,15 +476,17 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
                 trial_totals[lo] += ia.pop[u]
                 if range_of(trial_totals) >= range_of(cur_totals):
                     continue
+                cost = delta(state, u, lo)
+                if best is not None and cost >= best[0]:
+                    continue
                 state[u] = lo
                 if contiguous(state, (hi, lo)):
-                    cost = score(state) - before
-                    if best is None or cost < best[0]:
-                        best = (cost, u, trial_totals)
+                    best = (cost, u, trial_totals)
                 state[u] = hi
             if best is None:
                 break
             _, u, trial_totals = best
+            apply_pmix(u, hi, lo)
             state[u] = lo
             cur_totals[:] = trial_totals
         return range_of(cur_totals) <= max_range
@@ -453,17 +516,18 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
                     trial_totals[d] += ia.pop[u]
                     if range_of(trial_totals) > max_range:
                         continue
+                    change = delta(state, u, d)
+                    if change >= -1e-9:
+                        continue
                     state[u] = d
                     if not contiguous(state, (here, d)):
                         state[u] = here
                         continue
-                    trial = score(state)
-                    if trial < cur - 1e-9:
-                        cur = trial
-                        cur_totals[:] = trial_totals
-                        improved = True
-                        break
-                    state[u] = here
+                    apply_pmix(u, here, d)
+                    cur += change
+                    cur_totals[:] = trial_totals
+                    improved = True
+                    break
             done += 1
             if not improved:
                 break
@@ -496,6 +560,7 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
         if time.time() >= deadline:
             break
         state, cur_totals = list(start_state), list(start_totals)
+        rebuild_pmix(state)
         cur_score = score(state)
         if range_of(cur_totals) <= max_range and cur_score < best_score:
             best_score, best, best_totals = cur_score, list(state), list(cur_totals)
@@ -529,7 +594,7 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
     return best, report
 
 
-def coarse_seed(datadir, plan_path, county, k, ia_blocks, max_range, seconds, seed):
+def coarse_seed(datadir, ia_blocks, asg_blocks, county, k, max_range, seconds, seed):
     """Solve the county at precinct precision, then express it in blocks.
 
     Two passes rather than one because they fail differently. Precincts are
@@ -537,18 +602,38 @@ def coarse_seed(datadir, plan_path, county, k, ia_blocks, max_range, seconds, se
     population precisely -- moving one precinct moves more people than the
     whole map's spread. Blocks are ~24, so the fine pass can trim the same
     shape back to the tight window. Neither does both alone.
+
+    The starting point is rolled up from the block assignment rather than read
+    from the plan file, because a block-drawn plan is keyed by block and has no
+    precinct rows to read.
     """
     ia_p = Iowa(datadir, unit="precincts")
-    asg_p = load_plan(plan_path, ia_p)
+    tally = {}
+    for u in range(ia_blocks.n):
+        tally.setdefault(ia_blocks.parent[u], {})
+        m = tally[ia_blocks.parent[u]]
+        m[asg_blocks[u]] = m.get(asg_blocks[u], 0) + ia_blocks.pop[u]
+
+    asg_p = []
+    for i in range(ia_p.n):
+        m = tally.get(ia_p.names[i])
+        if not m:
+            return None, {"status": f"precinct {ia_p.names[i]!r} has no blocks"}
+        asg_p.append(max(m, key=m.get))
+
     new_p, rep = resplit(ia_p, asg_p, k, county, max_range=max_range,
                          seconds=seconds, seed=seed, verbose=False)
     if rep.get("status") != "ok":
         return None, rep
     district_of = {ia_p.names[u]: new_p[u] for u in range(ia_p.n)}
-    seeded = [district_of.get(ia_blocks.parent[u], None) for u in range(ia_blocks.n)]
+    seeded = [district_of.get(ia_blocks.parent[u]) for u in range(ia_blocks.n)]
     if any(d is None for d in seeded):
         return None, {"status": "a block has no precinct in the coarse plan"}
-    return seeded, rep
+    # Only the county is taken from the coarse answer. Elsewhere the rollup
+    # would overwrite a block plan with its own majority vote, quietly undoing
+    # detail the map already has.
+    return [seeded[u] if ia_blocks.county[u] == county else asg_blocks[u]
+            for u in range(ia_blocks.n)], rep
 
 
 def main(argv=None):
@@ -591,7 +676,7 @@ def main(argv=None):
     # is free to ignore it, and it is a legal block assignment by construction.
     extra = []
     if ia.unit == "blocks" and not args.no_coarse_seed:
-        seeded, rep = coarse_seed(args.datadir, args.plan, args.county, k, ia,
+        seeded, rep = coarse_seed(args.datadir, ia, asg, args.county, k,
                                   args.coarse_range or max_range,
                                   max(5.0, args.seconds / 3), args.seed)
         if seeded is not None:
