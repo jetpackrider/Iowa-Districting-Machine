@@ -12,7 +12,8 @@
     "start": "node server/index.js --serve-dist",
     "domcheck": "vite build && node scripts/dom-check.mjs",
     "smoke": "esbuild scripts/smoke.jsx --bundle --platform=node --format=esm --packages=external --jsx=automatic --outfile=node_modules/.cache/smoke.mjs --log-level=warning && node node_modules/.cache/smoke.mjs",
-    "mapcheck": "esbuild scripts/map-check.jsx --bundle --platform=node --format=esm --packages=external --jsx=automatic --outfile=node_modules/.cache/map-check.mjs --log-level=warning && node node_modules/.cache/map-check.mjs"
+    "mapcheck": "esbuild scripts/map-check.jsx --bundle --platform=node --format=esm --packages=external --jsx=automatic --outfile=node_modules/.cache/map-check.mjs --log-level=warning && node node_modules/.cache/map-check.mjs",
+    "modecheck": "esbuild scripts/mode-check.jsx --bundle --platform=node --format=esm --packages=external --jsx=automatic --outfile=node_modules/.cache/mode-check.mjs --log-level=warning && node node_modules/.cache/mode-check.mjs"
   },
   "dependencies": {
     "express": "^5.1.0",
