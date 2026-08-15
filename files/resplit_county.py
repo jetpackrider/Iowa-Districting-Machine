@@ -11,6 +11,19 @@ makes the problem small enough to attack directly: a county is 1,502 census
 blocks at the median against 175,199 statewide, so what is a search over the
 whole state is close to an enumeration over one county.
 
+It runs in two passes, because precincts and blocks fail in opposite ways.
+A precinct is ~1,258 people, so a precinct pass finds a clean shape but cannot
+land the population precisely -- moving one precinct moves fourteen times the
+whole map's spread. A block is ~24, so a block pass can hold any population
+target but, started cold, spends itself on 1,778 micro-decisions and comes back
+worse than the coarse answer sitting inside its own search space. So the coarse
+pass is run first and handed to the fine one, which trims the same shape back
+into budget a few blocks at a time.
+
+On the county this was written for that is the difference between 42% shorter
+at the cost of tripling the map's population spread, and 59% shorter at no cost
+to it at all.
+
 Two things make the result trustworthy rather than merely tidier.
 
 Population is conserved. Each district's total is checked against the same
@@ -297,7 +310,7 @@ def seeded_attempts(ia, asg, inside, districts, totals, max_range, rng, tries=16
 
 
 def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
-            seconds=30.0, seed=1, verbose=True):
+            seconds=30.0, seed=1, verbose=True, extra_starts=()):
     """Redraw `county`'s internal boundary. Returns (assignment, report)."""
     inside = [u for u in range(ia.n) if ia.county[u] == county]
     if not inside:
@@ -377,6 +390,44 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
     deadline = time.time() + seconds
     sweeps = 0
 
+    def trim(state, cur_totals, stop_at):
+        """Move population from the largest district to the smallest.
+
+        This is what the fine pass is for. A precinct is ~1,258 people, so the
+        coarse pass cannot land inside a window narrower than that and comes
+        back with a good shape and a range it is not allowed to keep. A block
+        is ~24, so the same shape can be walked back into budget by moving a
+        handful of them along the boundary -- taking the cheapest edge each
+        time, so the shape survives the trimming.
+        """
+        while range_of(cur_totals) > max_range and time.time() < stop_at:
+            hi = max(districts, key=lambda d: cur_totals[d])
+            lo = min(districts, key=lambda d: cur_totals[d])
+            before = score(state)
+            best = None
+            for u in inside:
+                if state[u] != hi or ia.pop[u] == 0:
+                    continue
+                if not any(state[v] == lo for v in ia.adj[u]):
+                    continue
+                trial_totals = list(cur_totals)
+                trial_totals[hi] -= ia.pop[u]
+                trial_totals[lo] += ia.pop[u]
+                if range_of(trial_totals) >= range_of(cur_totals):
+                    continue
+                state[u] = lo
+                if contiguous(state, (hi, lo)):
+                    cost = score(state) - before
+                    if best is None or cost < best[0]:
+                        best = (cost, u, trial_totals)
+                state[u] = hi
+            if best is None:
+                break
+            _, u, trial_totals = best
+            state[u] = lo
+            cur_totals[:] = trial_totals
+        return range_of(cur_totals) <= max_range
+
     def polish(state, cur_totals, stop_at):
         """Single-unit moves until nothing improves. Mutates state and totals.
 
@@ -423,6 +474,18 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
     # region is not always better -- if the existing boundary is already the
     # sensible one, this has to be able to say so and leave it alone.
     starts = [(list(asg), list(totals))]
+    # Any coarser solution is a legal fine-grained one, since a precinct is a
+    # union of blocks. Handing it over means the block pass can only improve on
+    # it, rather than rediscovering it among 1,778 micro-decisions -- which it
+    # did not: left to itself it cut nine precincts and finished behind a
+    # search over twenty-eight.
+    for candidate in extra_starts:
+        t = list(totals)
+        for d in districts:
+            was = sum(ia.pop[u] for u in inside if asg[u] == d)
+            now = sum(ia.pop[u] for u in inside if candidate[u] == d)
+            t[d] += now - was
+        starts.append((list(candidate), t))
     starts += seeded_attempts(ia, asg, inside, districts, totals, max_range, rng)
     starts = [(s, t) for s, t in starts if contiguous(s, districts)]
     if verbose and len(starts) > 1:
@@ -434,12 +497,14 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
             break
         state, cur_totals = list(start_state), list(start_totals)
         cur_score = score(state)
-        if cur_score < best_score:
+        if range_of(cur_totals) <= max_range and cur_score < best_score:
             best_score, best, best_totals = cur_score, list(state), list(cur_totals)
         stop_at = min(deadline, time.time() + per_start)
+        if range_of(cur_totals) > max_range and not trim(state, cur_totals, stop_at):
+            continue                      # could not be brought into budget
         sweeps += polish(state, cur_totals, stop_at)
         final = score(state)
-        if final < best_score:
+        if range_of(cur_totals) <= max_range and final < best_score:
             best_score, best, best_totals = final, list(state), list(cur_totals)
 
     after_cut = cut_km(ia, best, edges)
@@ -464,6 +529,28 @@ def resplit(ia, asg, k, county, *, max_range, precinct_penalty=0.0,
     return best, report
 
 
+def coarse_seed(datadir, plan_path, county, k, ia_blocks, max_range, seconds, seed):
+    """Solve the county at precinct precision, then express it in blocks.
+
+    Two passes rather than one because they fail differently. Precincts are
+    ~1,258 people, so the coarse pass finds a clean shape but cannot land the
+    population precisely -- moving one precinct moves more people than the
+    whole map's spread. Blocks are ~24, so the fine pass can trim the same
+    shape back to the tight window. Neither does both alone.
+    """
+    ia_p = Iowa(datadir, unit="precincts")
+    asg_p = load_plan(plan_path, ia_p)
+    new_p, rep = resplit(ia_p, asg_p, k, county, max_range=max_range,
+                         seconds=seconds, seed=seed, verbose=False)
+    if rep.get("status") != "ok":
+        return None, rep
+    district_of = {ia_p.names[u]: new_p[u] for u in range(ia_p.n)}
+    seeded = [district_of.get(ia_blocks.parent[u], None) for u in range(ia_blocks.n)]
+    if any(d is None for d in seeded):
+        return None, {"status": "a block has no precinct in the coarse plan"}
+    return seeded, rep
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -481,6 +568,11 @@ def main(argv=None):
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", default=None, help="where to write the new plan")
+    ap.add_argument("--no-coarse-seed", action="store_true",
+                    help="do not seed a block run with the precinct answer")
+    ap.add_argument("--coarse-range", type=int, default=None,
+                    help="range the coarse precinct pass may use; the block "
+                         "pass trims back to --max-range afterwards")
     ap.add_argument("--sweep", action="store_true",
                     help="report the trade between a smoother boundary and "
                          "population spread instead of picking one point on it")
@@ -494,6 +586,18 @@ def main(argv=None):
 
     print(f"{ia.unit}: {ia.n:,} units, k={k}, ideal {ideal:,.0f}, "
           f"range ceiling {max_range:,}")
+
+    # A block run starts from the precinct answer as well as from scratch. It
+    # is free to ignore it, and it is a legal block assignment by construction.
+    extra = []
+    if ia.unit == "blocks" and not args.no_coarse_seed:
+        seeded, rep = coarse_seed(args.datadir, args.plan, args.county, k, ia,
+                                  args.coarse_range or max_range,
+                                  max(5.0, args.seconds / 3), args.seed)
+        if seeded is not None:
+            extra.append(seeded)
+            print(f"  coarse pass (precincts): {rep['before']['cut_km']:,.1f} km "
+                  f"-> {rep['after']['cut_km']:,.1f} km, handed to the block pass")
 
     if args.sweep:
         # A smoother line is bought with population spread, and how much of
@@ -522,6 +626,7 @@ def main(argv=None):
                   f"{rep['after']['precincts_cut']:>13}")
         return 0
     new, report = resplit(ia, asg, k, args.county,
+                          extra_starts=extra,
                           max_range=max_range,
                           precinct_penalty=args.precinct_penalty,
                           seconds=args.seconds, seed=args.seed)
