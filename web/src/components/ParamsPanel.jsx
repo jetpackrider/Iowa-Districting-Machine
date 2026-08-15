@@ -1,4 +1,4 @@
-import { IOWA_TOTAL, preflight, int, unitForK, COUNTY_LIMIT } from "../format.js";
+import { IOWA_TOTAL, preflight, int, unitForK, COUNTY_LIMIT, budgetFor } from "../format.js";
 
 // Iowa's three real districting jobs. Picking one sets the district count and
 // a legal tolerance together, because the two are not independent: the 1%
@@ -69,7 +69,7 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       // over 175,199 blocks, so a 300-second limit put it on a knife edge:
       // the same settings succeeded or reported "no legal map" depending on
       // the seed. Congressional maps finish in seconds and do not need this.
-      timeLimit: m.timeLimit ?? p.timeLimit,
+      timeLimit: budgetFor(m.precision ?? p.precision, m.timeLimit ?? p.timeLimit),
       ...(m.precision ? { precision: m.precision } : {}),
       // Cities are only visible at block precision, so a mode that drops back
       // to precincts drops the option that depends on them.
@@ -187,7 +187,10 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
                     setParams((p) => ({
                       ...p,
                       buildUpward: e.target.checked,
-                      ...(e.target.checked ? { precision: "blocks" } : {}),
+                      ...(e.target.checked
+                        ? { precision: "blocks",
+                            timeLimit: budgetFor("blocks", p.timeLimit) }
+                        : {}),
                     }))
                   }
                 />
@@ -219,6 +222,8 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
                   ...p,
                   keepCitiesWhole: e.target.checked,
                   precision: e.target.checked ? "blocks" : p.precision,
+                  timeLimit: budgetFor(
+                    e.target.checked ? "blocks" : p.precision, p.timeLimit),
                 }))
               }
             />
@@ -253,6 +258,7 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
                 // precincts drops the option that depends on them.
                 keepCitiesWhole:
                   e.target.value === "blocks" ? p.keepCitiesWhole : false,
+                timeLimit: budgetFor(e.target.value, p.timeLimit),
               }))
             }
           >

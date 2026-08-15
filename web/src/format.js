@@ -35,6 +35,16 @@ export function ago(iso) {
 // district's ideal population, so no legal whole-county map exists at any
 // tolerance. Above that the map is drawn from precincts. Mirrors the same
 // threshold in runner.js and the solver's preflight.
+// Block precision costs minutes whatever k is: the expense is the 175,199-unit
+// graph, not the district count. Only the three mode buttons carried a budget,
+// so typing a count they do not cover -- k=15, say -- kept the 300 seconds a
+// congressional map needs, and the run reported "no legal map" when it had
+// only run out of time. This is the State House budget, which already holds
+// for k=100 on blocks with seeds running concurrently.
+export const BLOCK_FLOOR = 900;
+export const budgetFor = (precision, current) =>
+  precision === "blocks" ? Math.max(Number(current) || 0, BLOCK_FLOOR) : current;
+
 export const COUNTY_LIMIT = 6;
 export const unitForK = (k) => (k > COUNTY_LIMIT ? "precincts" : "counties");
 

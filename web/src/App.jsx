@@ -8,7 +8,7 @@ import LogPane from "./components/LogPane.jsx";
 import HistorySidebar from "./components/HistorySidebar.jsx";
 import { cancelRun, deleteRun, getHealth, getRun, listRuns, startRun } from "./api.js";
 import { loadOutlines } from "./outlines.js";
-import { duration, unitForK, outlineUnitFor } from "./format.js";
+import { duration, unitForK, outlineUnitFor, budgetFor } from "./format.js";
 
 const DEFAULTS = {
   k: 4,
@@ -131,7 +131,17 @@ export default function App() {
     setSelectedSeed(null);
     setLog([]);
     try {
-      const rec = await startRun(params);
+      // Last guard on the time budget. The panel raises it whenever a control
+      // switches to block precision, but params also arrive by other routes —
+      // reopening a run saved before this floor existed restores its old
+      // 300-second limit, and re-running it would time out for that reason
+      // alone and report "no legal map".
+      const effective = {
+        ...params,
+        timeLimit: budgetFor(params.precision, params.timeLimit),
+      };
+      setParams(effective);
+      const rec = await startRun(effective);
       setRecord(rec);
       setRunId(rec.id);
       refreshHistory();
