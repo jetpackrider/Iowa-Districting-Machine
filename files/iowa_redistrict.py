@@ -3435,9 +3435,16 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
     # property of where the senate lines fell, so a refusal sends the senate
     # pass back for a different map rather than ending the run.
     #
-    # Senate gets 80% of each attempt's budget — it is the hard part (175k
-    # nodes at k=50). Halving is cheap: each district is a small subgraph, and
-    # the sweep almost always lands. Giving senate 50% starved it.
+    # Senate gets nearly all of each attempt's budget — it is the hard part
+    # (175k nodes at k=50) and takes 190-240s depending on the seed. Halving
+    # is cheap by comparison: each district is a small subgraph and the sweep
+    # almost always lands, so 10% is plenty.
+    #
+    # This was 80%, which put the senate pass right at the edge of a 300s
+    # budget: seeds that happened to take 190s finished and seeds that took
+    # 250s reported "out of time at depth 1", so the same command succeeded or
+    # failed run to run. A margin that thin is a coin flip dressed as a
+    # deadline.
     # City protection for the senate pass. Locking cities at house level
     # (k=100) does not converge — the contracted graph is still 124k nodes.
     # At senate level (k=50) it finishes in ~30 seconds and cuts city splits
@@ -3463,7 +3470,7 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
             break
         sen_asg_sub, sen_info = solve_by_bisection(
             sen_sub, k_sen, target * 2, mode, seed + attempt * 7919,
-            left * 0.8, workers, radius, verbose=False, _refine=False)
+            left * 0.9, workers, radius, verbose=False, _refine=False)
         if sen_asg_sub is None:
             why = f"no senate map: {sen_info['failure']}"
             continue
@@ -3999,7 +4006,15 @@ def main(argv=None):
                           "district has to halve as well. k=100 nested needs "
                           "--unit blocks.")
             else:
-                print("Raise --max-deviation, or lower k.")
+                # "Out of time" is a budget, not a verdict, and the two read
+                # identically to someone watching a run fail. Say which it is.
+                if "out of time" in str(bis_info.get("failure", "")):
+                    print(f"That was the time limit, not a proof of "
+                          f"impossibility. At k={k} on {ia.n:,} {ia.unit} the "
+                          f"search needs several minutes; try "
+                          f"--time-limit {max(900, int(args.time_limit * 3))}.")
+                else:
+                    print("Raise --max-deviation, or lower k.")
             return 2
         plan, tries = Plan(ia, asg, k), 1
         if bis_info.get("cities_lock_failed"):

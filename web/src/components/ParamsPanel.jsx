@@ -5,11 +5,11 @@ import { IOWA_TOTAL, preflight, int, unitForK, COUNTY_LIMIT } from "../format.js
 // ceiling is a percentage of an ideal that k determines.
 const MODES = [
   {
-    id: "congress", label: "Congress", k: 4,
+    id: "congress", label: "Congress", k: 4, timeLimit: 300,
     blurb: "4 US House districts from whole counties",
   },
   {
-    id: "senate", label: "State Senate", k: 50,
+    id: "senate", label: "State Senate", k: 50, timeLimit: 300,
     blurb: "50 districts, drawn from precincts",
   },
   {
@@ -18,6 +18,7 @@ const MODES = [
     // that repeatedly has no contiguous half near the window, and nesting
     // fails outright however many senate maps are tried.
     id: "house", label: "State House", k: 100, precision: "blocks",
+    timeLimit: 900,
     blurb: "100 districts, two per Senate district, drawn from census blocks",
   },
 ];
@@ -63,6 +64,12 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       k: m.k,
       maxDeviation: Math.floor(0.01 * (IOWA_TOTAL / m.k)),
       deviationMode: "range",
+      // Each job needs a different budget, and the wrong one reads as
+      // failure. The State House senate pass alone takes 190-240 seconds
+      // over 175,199 blocks, so a 300-second limit put it on a knife edge:
+      // the same settings succeeded or reported "no legal map" depending on
+      // the seed. Congressional maps finish in seconds and do not need this.
+      timeLimit: m.timeLimit ?? p.timeLimit,
       ...(m.precision ? { precision: m.precision } : {}),
       // Cities are only visible at block precision, so a mode that drops back
       // to precincts drops the option that depends on them.
