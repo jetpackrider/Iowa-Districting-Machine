@@ -3,10 +3,12 @@ import { IOWA_TOTAL, preflight, int, unitForK, COUNTY_LIMIT, budgetFor } from ".
 // Iowa's three real districting jobs. Picking one sets the district count and
 // a legal tolerance together, because the two are not independent: the 1%
 // ceiling is a percentage of an ideal that k determines.
-// Every mode names its own precision. Only State House used to, so the other
-// two inherited whatever was left behind: picking State House and then State
-// Senate ran on 175,199 blocks while the panel and the history entries both
-// said precincts.
+//
+// Each mode also names its own precision. Only State House used to, so the
+// other two inherited whatever was left behind: picking State House and then
+// State Senate ran on 175,199 blocks while the panel and the history entries
+// both said precincts. These are starting values, not locks -- the Precision
+// dropdown still overrides whichever mode you came from.
 const MODES = [
   {
     id: "congress", label: "Congress", k: 4, timeLimit: 300,
