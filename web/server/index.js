@@ -6,7 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, checkUnitData, summarize, findPython } from "./runner.js";
+import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, checkUnitData, summarize, findPython, blockAssignmentFile} from "./runner.js";
 
 const PORT = Number(process.env.PORT || 5175);
 const app = express();
@@ -83,6 +83,19 @@ app.get("/api/runs/:id", (req, res) => {
 
 app.post("/api/runs/:id/cancel", (req, res) => {
   res.json({ cancelled: runs.cancel(req.params.id) });
+});
+
+// A block assignment file, which is what Dave's Redistricting imports.
+app.get("/api/runs/:id/blocks.csv", (req, res) => {
+  try {
+    const { csv, rows, unassigned } = blockAssignmentFile(req.params.id, req.query.seed);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("X-Block-Rows", String(rows));
+    res.setHeader("X-Unassigned", String(unassigned));
+    res.send(csv);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 // Redraw one county inside a finished seed. Slow enough to be a request the

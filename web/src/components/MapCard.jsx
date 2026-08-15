@@ -7,7 +7,8 @@ import { duration } from "../format.js";
 // set is correct depends on the run: congressional maps are drawn on 99
 // counties, legislative maps on 2,536 precincts.
 export default function MapCard({ record, seed, countyLabels = true, outlines,
-                                  countyOutlines, resplit = null }) {
+                                  countyOutlines, resplit = null,
+                                  onExportDRA = null }) {
   const [assignment, setAssignment] = useState(null);
   const [error, setError] = useState(null);
 
@@ -77,6 +78,16 @@ export default function MapCard({ record, seed, countyLabels = true, outlines,
             <a href={seed.files.json} download>
               metrics
             </a>
+          ) : null}
+          {onExportDRA ? (
+            <button
+              type="button"
+              className="panel-meta-button"
+              onClick={onExportDRA}
+              title="Download a block assignment file (GEOID20,District) that Dave's Redistricting can import. Every census block gets its district, whatever the map was drawn from."
+            >
+              Dave's
+            </button>
           ) : null}
           {png ? (
             <a href={png} target="_blank" rel="noreferrer">

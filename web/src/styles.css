@@ -593,3 +593,11 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 .resplit-note { font: 400 11px/1.5 var(--sans); color: var(--ink-3); }
 .resplit-note strong { color: var(--ink-2); font-weight: 600; }
 .resplit-note.is-bad { color: var(--bad); }
+
+/* Sits in the panel head beside the plain links. A button rather than an <a>
+   because it asks for a name before fetching anything. */
+.panel-meta .panel-meta-button {
+  font: 600 11px/1 var(--mono); color: var(--ink-3); cursor: pointer;
+  background: none; border: none; padding: 0; text-decoration: underline dotted;
+}
+.panel-meta .panel-meta-button:hover { color: var(--accent); }

@@ -282,6 +282,38 @@ export default function App() {
     }
   };
 
+  // Dave's Redistricting takes a block assignment file: one row per census
+  // block, its 15-digit 2020 GEOID against a district number. Any plan can be
+  // expressed that way whatever it was drawn from, so the one export serves
+  // county, precinct and block runs. The name is asked for rather than
+  // generated because it becomes the map's name in DRA, where "plan_k7" says
+  // nothing a week later.
+  const onExportDRA = async () => {
+    if (!record || !shown?.files?.csv) return;
+    const k = record.params?.k ?? "?";
+    const fallback = `Iowa k=${k} seed ${shown.seed}`;
+    const answer = window.prompt(
+      "Name this map for Dave\u2019s Redistricting:", fallback);
+    if (!answer || !answer.trim()) return;
+    const name = answer.trim().replace(/[/\\?%*:|"<>.]/g, "-").replace(/-+$/, "");
+    try {
+      const res = await fetch(`/api/runs/${record.id}/blocks.csv?seed=${shown.seed}`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `${res.status} ${res.statusText}`);
+      }
+      const blob = new Blob([await res.text()], { type: "text/csv" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name.endsWith(".csv") ? name : `${name}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
   const elapsed = record ? now - new Date(record.createdAt).getTime() : 0;
 
   return (
@@ -366,6 +398,8 @@ export default function App() {
             countyLabels={params.countyLabels}
             outlines={outlines}
             countyOutlines={outlinesByUnit.counties || null}
+            onExportDRA={record && record.status !== "running" && shown?.files?.csv
+              ? onExportDRA : null}
             resplit={canResplit ? {
               picking,
               busyCounty: resplitBusy,

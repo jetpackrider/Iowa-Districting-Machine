@@ -802,6 +802,62 @@ function readAssignment(file) {
   }
 }
 
+// ----------------------------------------------------------------- export ---
+
+// Dave's Redistricting imports a block assignment file: one row per 2020
+// census block, its 15-digit GEOID against a district number. Every plan this
+// program produces can be expressed that way, whatever it was drawn from --
+// a county or precinct plan just gives all of its blocks the same district --
+// so one exporter covers all three units and DRA always receives the finest
+// description of the map that exists.
+export function blockAssignmentFile(id, seedNum) {
+  const record = readRunFromDisk(id) || null;
+  if (!record) throw new Error("no such run");
+  const slot = (record.seeds || []).find((s) => s.seed === Number(seedNum));
+  if (!slot?.files?.csv) throw new Error("that seed has no plan");
+
+  const planPath = path.join(OUT_ROOT, id, path.basename(slot.files.csv));
+  if (!fs.existsSync(planPath)) throw new Error("the plan file is missing");
+
+  const district = new Map();
+  const planRows = fs.readFileSync(planPath, "utf8").trim().split("\n");
+  for (const line of planRows.slice(1)) {
+    const comma = line.indexOf(",");
+    if (comma < 0) continue;
+    const rest = line.slice(comma + 1);
+    district.set(line.slice(0, comma), rest.slice(0, rest.indexOf(",")) || rest);
+  }
+
+  const blocks = fs.readFileSync(path.join(DATA_DIR, "iowa_blocks.csv"), "utf8")
+    .trim().split("\n");
+
+  // Which column of the block table the plan is keyed by is decided by trying
+  // them, not by the run's parameters. A county redrawn from blocks leaves the
+  // seed holding a block-keyed plan while the run still says it was drawn from
+  // precincts, and trusting that produced a file with all 175,199 rows
+  // unassigned.
+  const sample = blocks.slice(1, 400).map((line) => line.split(","));
+  let column = 0, bestHits = -1;
+  for (const c of [0, 1, 2]) {
+    const hits = sample.filter((parts) => district.has(parts[c])).length;
+    if (hits > bestHits) { bestHits = hits; column = c; }
+  }
+  if (bestHits === 0) throw new Error("the plan does not key onto census blocks");
+  const unit = ["blocks", "precincts", "counties"][column];
+  const out = ["GEOID20,District"];
+  let unassigned = 0;
+  for (const line of blocks.slice(1)) {
+    const parts = line.split(",");
+    const d = district.get(parts[column]);
+    // A block with no district would be a hole in the plan, so it is counted
+    // and left out rather than written as zero, which DRA reads as a real
+    // district and would draw as a gap in the map.
+    if (d === undefined) { unassigned++; continue; }
+    out.push(`${parts[0]},${d}`);
+  }
+  return { csv: out.join("\n") + "\n", rows: out.length - 1, unassigned, unit };
+}
+
 // ------------------------------------------------------------- persistence ---
 
 function readJson(file) {
