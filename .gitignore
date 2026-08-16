@@ -21,3 +21,8 @@ web/vite.screenshot.config.js
 # ML caches and run outputs (regenerated; the graph export alone is 40 MB)
 ml/cache/
 ml/runs/
+
+# Per-county census block outlines: 49 MB, built locally from the TIGER
+# tabblock20 shapefile with files/export_block_geojson.py. Not shipped -- the
+# script rebuilds them and the map falls back to precincts without them.
+files/blocks/

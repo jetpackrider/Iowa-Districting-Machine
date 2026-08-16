@@ -75,10 +75,16 @@ function bboxCenter(rings) {
 export default function MapView({ outlines, countyOutlines, assignment, pops,
                                   countyLabels = true, pickMode = false,
                                   splitCounties = null, onPickCounty = null,
-                                  busyCounty = null }) {
+                                  busyCounty = null, blockSource = null }) {
   const [showLabels, setShowLabels] = useState(true);
   const [hover, setHover] = useState(null);
   const [view, setView] = useState(null);   // null = whole state
+  // Block detail for the county being looked at. The map is drawn from
+  // precincts, and a block plan rolled up to them is wrong wherever a
+  // precinct is genuinely divided -- always in the direction of looking
+  // tidier. One county of blocks is a couple of thousand shapes, so it can be
+  // fetched when there is one county to fetch it for.
+  const [blocks, setBlocks] = useState(null);   // {county, shapes, assignment}
   const wrapRef = useRef(null);
   const svgRef = useRef(null);
   const drag = useRef(null);
@@ -330,6 +336,43 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   const districts = [...new Set(Object.values(assignment ?? {}))];
   // 2,536 paths is too many to hang a listener on individually, so the group
   // handles it once and reads the name off the target.
+  // The county the view is mostly on, or null when looking at several. Only
+  // asked while zoomed, since at the whole-state view the answer is "all of
+  // them" and 49 MB is not a thing to fetch to answer it.
+  const focusCounty = useMemo(() => {
+    if (!view || !geom) return null;
+    const inView = {};
+    let seen = 0;
+    for (const sh of geom.shapes) {
+      if (sh.cx < view.x || sh.cx > view.x + view.w) continue;
+      if (sh.cy < view.y || sh.cy > view.y + view.h) continue;
+      inView[sh.county] = (inView[sh.county] || 0) + 1;
+      seen += 1;
+    }
+    if (!seen) return null;
+    const [best, n] = Object.entries(inView).sort((a, b) => b[1] - a[1])[0];
+    return n / seen >= 0.5 ? best : null;
+  }, [view, geom]);
+
+  useEffect(() => {
+    if (!blockSource || !focusCounty) { setBlocks(null); return; }
+    if (blocks?.county === focusCounty) return;
+    let live = true;
+    const { runId, seed } = blockSource;
+    Promise.all([
+      fetch(`/api/blocks/${encodeURIComponent(focusCounty)}/outlines`).then((r) => r.ok ? r.json() : null),
+      fetch(`/api/runs/${runId}/blocks/${encodeURIComponent(focusCounty)}?seed=${seed}`).then((r) => r.ok ? r.json() : null),
+    ])
+      // Either missing means there is nothing finer to draw, which is the
+      // ordinary case for a precinct plan or an install without the outlines.
+      .then(([outline, asg]) => {
+        if (!live || !outline || !asg) { if (live) setBlocks(null); return; }
+        setBlocks({ county: focusCounty, shapes: outline.blocks, assignment: asg });
+      })
+      .catch(() => { if (live) setBlocks(null); });
+    return () => { live = false; };
+  }, [blockSource, focusCounty, blocks?.county]);
+
   const onOver = (e) => {
     const n = e.target?.dataset?.name;
     if (n) setHover(n);
@@ -363,6 +406,29 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
     // than half the counties on a k=100 map used to do.
     onPickCounty(c, splitCounties?.includes(c) === true);
   };
+  // One merged path per district, exactly as the precinct fills do it: two
+  // adjacent paths sharing an edge leave a hairline where the rasteriser
+  // blends each against the background, and inside one path there is nothing
+  // to blend against.
+  const blockFills = useMemo(() => {
+    if (!blocks || !geom || !outlines) return null;
+    const [minx, miny, maxx, maxy] = outlines.bounds;
+    const sc = (W - PAD * 2) / (maxx - minx);
+    const px = (x) => PAD + (x - minx) * sc;
+    const py = (y) => PAD + (maxy - y) * sc;
+    const byDistrict = new Map();
+    for (const b of blocks.shapes) {
+      const d = blocks.assignment[b.name];
+      if (d == null) continue;
+      let path = byDistrict.get(d) || "";
+      for (const ring of b.rings) {
+        path += "M" + ring.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z";
+      }
+      byDistrict.set(d, path);
+    }
+    return [...byDistrict.entries()].map(([d, path]) => ({ d, path, color: districtColor(d) }));
+  }, [blocks, geom, outlines]);
+
   const hoverShape = hover ? geom.shapes.find((s) => s.name === hover) : null;
 
   // Strokes are given in viewBox units, so they would thicken as the view
@@ -398,6 +464,16 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
                   strokeWidth={GAP_COVER} strokeLinejoin="round" />
           ))}
         </g>
+        {/* The real block boundaries for the county in view, over the
+            precinct rollup they were flattened into. */}
+        {blockFills ? (
+          <g className="block-fills" pointerEvents="none">
+            {blockFills.map((f) => (
+              <path key={f.d} d={f.path} fill={f.color} stroke={f.color}
+                    strokeWidth={GAP_COVER} strokeLinejoin="round" />
+            ))}
+          </g>
+        ) : null}
         {/* Precincts stay as invisible paths so hover still names the one
             under the cursor. pointerEvents="all" makes an unpainted path
             hit-testable across its interior. */}
@@ -463,14 +539,18 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
             as thoroughly as anything else does. */}
         {showLabels ? (
           <g className={`district-labels${districts.length > 20 ? " is-dense" : ""}`} pointerEvents="none">
+            {/* Counter-scaled by the zoom, as the county labels already were.
+                These are sized in viewBox units, and the viewBox shrinks as
+                you zoom, so a 9-unit disc at 15x covered most of Polk and
+                every district under it. */}
             {labels.map((l) =>
               districts.length > 20 ? (
-                <g key={l.d} transform={`translate(${l.x},${l.y})`}>
+                <g key={l.d} transform={`translate(${l.x},${l.y}) scale(${1 / z})`}>
                   <circle r="9" />
                   <text y="3" textAnchor="middle" className="dl-num">{l.d}</text>
                 </g>
               ) : (
-                <g key={l.d} transform={`translate(${l.x},${l.y})`}>
+                <g key={l.d} transform={`translate(${l.x},${l.y}) scale(${1 / z})`}>
                   <rect x="-38" y="-19" width="76" height="38" rx="6" />
                   <text y="-4" textAnchor="middle" className="dl-num">{l.d}</text>
                   <text y="11" textAnchor="middle" className="dl-pop">{int(l.pop)}</text>

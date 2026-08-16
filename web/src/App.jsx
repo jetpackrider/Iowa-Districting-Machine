@@ -411,6 +411,8 @@ export default function App() {
             countyLabels={params.countyLabels}
             outlines={outlines}
             countyOutlines={outlinesByUnit.counties || null}
+            blockSource={record?.params?.unit === "blocks" && shown?.files?.csv
+              ? { runId: record.id, seed: shown.seed } : null}
             onExportDRA={record && record.status !== "running" && shown?.files?.csv
               ? onExportDRA : null}
             resplit={canResplit ? {

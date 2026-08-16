@@ -8,7 +8,7 @@ import { duration } from "../format.js";
 // counties, legislative maps on 2,536 precincts.
 export default function MapCard({ record, seed, countyLabels = true, outlines,
                                   countyOutlines, resplit = null,
-                                  onExportDRA = null }) {
+                                  onExportDRA = null, blockSource = null }) {
   const [assignment, setAssignment] = useState(null);
   const [error, setError] = useState(null);
 
@@ -111,6 +111,7 @@ export default function MapCard({ record, seed, countyLabels = true, outlines,
             splitCounties={resplit?.splitCounties ?? null}
             busyCounty={resplit?.busyCounty ?? null}
             onPickCounty={resplit?.onPick ?? null}
+            blockSource={blockSource}
           />
           {resplit?.bar ?? null}
         </>

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, checkUnitData, summarize, findPython, blockAssignmentFile} from "./runner.js";
+import { RunManager, OUT_ROOT, REPO, normalizeParams, checkEnvironment, checkUnitData, summarize, findPython, blockAssignmentFile, blockOutlines, blockAssignment} from "./runner.js";
 
 const PORT = Number(process.env.PORT || 5175);
 const app = express();
@@ -83,6 +83,28 @@ app.get("/api/runs/:id", (req, res) => {
 
 app.post("/api/runs/:id/cancel", (req, res) => {
   res.json({ cancelled: runs.cancel(req.params.id) });
+});
+
+// Block outlines for one county, so a block plan can be drawn as it is.
+// Absent unless files/export_block_geojson.py has been run; the map falls
+// back to precincts on a 404 rather than failing.
+app.get("/api/blocks/:county/outlines", (req, res) => {
+  const body = blockOutlines(req.params.county);
+  if (!body) return res.status(404).json({ error: "no block outlines for that county" });
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.send(body);
+});
+
+// That county's slice of a seed's block plan.
+app.get("/api/runs/:id/blocks/:county", (req, res) => {
+  try {
+    const asg = blockAssignment(req.params.id, req.query.seed, req.params.county);
+    if (!asg) return res.status(404).json({ error: "no block plan for that county" });
+    res.json(asg);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 // A block assignment file, which is what Dave's Redistricting imports.

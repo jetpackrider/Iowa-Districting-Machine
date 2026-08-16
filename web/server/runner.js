@@ -863,6 +863,56 @@ function readAssignment(file) {
   }
 }
 
+// ------------------------------------------------------------ block detail ---
+
+// The map draws precincts. A block plan is rolled up to them, so wherever a
+// precinct is genuinely divided the picture is wrong -- and always wrong in
+// the direction of looking tidier than the plan is. Given block outlines for
+// one county, that county can be drawn as it actually is.
+//
+// One county at a time, because the state is 175,199 shapes and 49 MB while a
+// county is a few thousand and under two.
+export function blockOutlines(county) {
+  const file = path.join(DATA_DIR, "blocks", `${county}.json`);
+  if (!/^[A-Za-z' .-]+$/.test(county) || !fs.existsSync(file)) return null;
+  return fs.readFileSync(file, "utf8");
+}
+
+/** That county's slice of a seed's block plan: geoid -> district. */
+export function blockAssignment(id, seedNum, county) {
+  const record = readRunFromDisk(id);
+  if (!record) throw new Error("no such run");
+  const slot = (record.seeds || []).find((s) => s.seed === Number(seedNum));
+  if (!slot?.files?.csv) throw new Error("that seed has no plan");
+  const planPath = path.join(OUT_ROOT, id, path.basename(slot.files.csv));
+  if (!fs.existsSync(planPath)) throw new Error("the plan file is missing");
+
+  // Which blocks belong to this county, from the table rather than by parsing
+  // the geoid, so it agrees with everything else keyed on county.
+  const wanted = new Set();
+  const rows = fs.readFileSync(path.join(DATA_DIR, "iowa_blocks.csv"), "utf8")
+    .trim().split("\n");
+  for (const line of rows.slice(1)) {
+    const parts = line.split(",");
+    if (parts[2] === county) wanted.add(parts[0]);
+  }
+  if (!wanted.size) return null;
+
+  const out = {};
+  const plan = fs.readFileSync(planPath, "utf8").trim().split("\n");
+  for (const line of plan.slice(1)) {
+    const c = line.indexOf(",");
+    const key = line.slice(0, c);
+    if (!wanted.has(key)) continue;
+    const rest = line.slice(c + 1);
+    const end = rest.indexOf(",");
+    out[key] = Number(end < 0 ? rest : rest.slice(0, end));
+  }
+  // A precinct-drawn plan has no block rows at all, so there is nothing finer
+  // to show and the caller should keep drawing precincts.
+  return Object.keys(out).length ? out : null;
+}
+
 // ----------------------------------------------------------------- export ---
 
 // Dave's Redistricting imports a block assignment file: one row per 2020
