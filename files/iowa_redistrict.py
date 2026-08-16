@@ -1028,61 +1028,105 @@ def consolidate_counties(ia: Iowa, asg, k, target, mode, verbose=True):
     return asg
 
 
-def smooth_fringe(ia: Iowa, plan: Plan, verbose=True, rounds=8, ceiling=None):
-    """Flip units that sit on the wrong side of a boundary.
+def improve_shape(ia: Iowa, plan: Plan, seconds=60.0, ceiling=None,
+                  verbose=True, rounds=40):
+    """Spend leftover time shortening the boundary, holding population still.
 
-    A unit whose own district holds a minority of its neighbours is a finger
-    poking across the line. Flipping it shortens the boundary, and the search
-    never gets to these because its objective is population and a lone block
-    is worth almost nothing against it.
+    A legislative map is finished the moment bisection produces something
+    legal, which at k=100 takes about 100 seconds of a 400-second budget. The
+    other three quarters were spent on nothing. There is also no shape phase
+    at legislative scale: the ratchet only runs on the whole-county path, so
+    whatever shape the bisection happened to produce was the shape you got.
 
-    The population spread is not allowed to get worse: `ceiling` defaults to
-    the spread the plan already has, so every flip keeps the map at least as
-    balanced as it was found. That turns out to cost nothing worth having. On
-    a k=100 block map, holding the range at 81 gives 737 flips and 361 km of
-    boundary; spending the whole statutory allowance of 319 gives 926 flips
-    and 358 km. The curve is flat, so there is no trade here to offer anyone
-    -- only a free improvement that was being left on the table.
+    So this takes any boundary unit whose move shortens the map and is legal.
+    `ceiling` defaults to the spread the plan already has, which makes every
+    move free -- and measured, free is where the value is: holding the spread
+    at 81 saves 945 km and lifts the worst district from 0.086 to 0.111, while
+    spending the whole statutory allowance of 319 saves 1,071 km and leaves
+    the worst district slightly worse at 0.110. The population slack is not
+    worth taking.
 
-        1,021 fingers -> 349, perimeter 19,674 km -> 19,313 km,
-        worst Polsby-Popper 0.0710 -> 0.0859, range unchanged, contiguous.
-
-    An earlier version moved only unpopulated units, which cannot change the
-    spread at all. That was safe and about a third as good.
+    Supersedes an earlier pass that only moved units off the wrong side of a
+    boundary. That was the same idea with a weaker test and about a third of
+    the benefit.
     """
     if ceiling is None:
         ceiling = max(plan.dp) - min(plan.dp)
+    deadline = time.time() + seconds
+    start_perim = plan.perimeter_km
     moved = 0
+
+    # Cities the search was told to keep whole. A shorter boundary is not
+    # worth dividing one for: without this the pass traded 10 county splits
+    # for 23 city splits, and §42.4(3) counts both the same way.
+    city_mix = {}
+    if any(ia.city):
+        for c in range(ia.n):
+            if ia.city[c]:
+                key = (ia.city[c], ia.county[c])
+                city_mix.setdefault(key, {})
+                m = city_mix[key]
+                m[plan.asg[c]] = m.get(plan.asg[c], 0) + 1
+
+    def divides_a_city(c, d_old, d_new):
+        if not city_mix or not ia.city[c]:
+            return False
+        m = city_mix[(ia.city[c], ia.county[c])]
+        was = len(m) > 1
+        now = len(m) + (0 if d_new in m else 1) - (1 if m.get(d_old) == 1 else 0)
+        return now > 1 and not was
+
+    def apply_city(c, d_old, d_new):
+        if not city_mix or not ia.city[c]:
+            return
+        m = city_mix[(ia.city[c], ia.county[c])]
+        m[d_old] -= 1
+        if m[d_old] == 0:
+            del m[d_old]
+        m[d_new] = m.get(d_new, 0) + 1
     for _ in range(rounds):
-        changed = 0
+        improved = 0
         for c in range(ia.n):
             here = plan.asg[c]
-            tally = {}
-            for v in ia.adj[c]:
-                tally[plan.asg[v]] = tally.get(plan.asg[v], 0) + 1
-            if not tally:
-                continue
-            best = max(tally, key=tally.get)
-            if best == here or tally[best] <= tally.get(here, 0):
-                continue
-            if ia.pop[c]:
-                dp = list(plan.dp)
-                dp[here] -= ia.pop[c]
-                dp[best] += ia.pop[c]
-                if max(dp) - min(dp) > ceiling:
+            best, gain = None, 1e-9
+            for d in {plan.asg[v] for v in ia.adj[c]}:
+                if d == here:
                     continue
+                delta = 0.0
+                for v in ia.adj[c]:
+                    km = ia.blen[(c, v)]
+                    if plan.asg[v] != d:
+                        delta += km
+                    if plan.asg[v] != here:
+                        delta -= km
+                if delta < -gain:
+                    if ia.pop[c]:
+                        dp = list(plan.dp)
+                        dp[here] -= ia.pop[c]
+                        dp[d] += ia.pop[c]
+                        if max(dp) - min(dp) > ceiling:
+                            continue
+                    if divides_a_city(c, here, d):
+                        continue
+                    best, gain = d, -delta
+            if best is None:
+                continue
             plan._shift(c, best)
             plan.asg[c] = best
             if plan.districts_ok((here, best)):
-                changed += 1
+                apply_city(c, here, best)
+                improved += 1
                 moved += 1
             else:
                 plan._shift(c, here)
                 plan.asg[c] = here
-        if not changed:
+            if time.time() > deadline:
+                break
+        if not improved or time.time() > deadline:
             break
     if verbose and moved:
-        print(f"  smoothed {moved:,} {ia.unit} off the boundary "
+        print(f"  shape pass: {moved:,} {ia.unit} moved, perimeter "
+              f"{start_perim:,.0f} -> {plan.perimeter_km:,.0f} km "
               f"(spread held at {ceiling:,})")
     return moved
 
@@ -4347,8 +4391,12 @@ def main(argv=None):
     # Tidy the boundary before measuring. Only unpopulated units move, so this
     # cannot change whether the map is legal -- it runs before the legality
     # check so the numbers reported describe the map that gets written.
+    # Whatever is left of the budget goes into shape. Population is already
+    # inside its window and staying there, so this cannot make the map
+    # illegal; it only makes it shorter.
     if plan is not None:
-        smooth_fringe(ia, plan, verbose=True)
+        left = args.time_limit - (time.time() - t0)
+        improve_shape(ia, plan, seconds=max(5.0, min(left, 180.0)), verbose=True)
 
     viol = plan.violation(args.deviation_mode, ideal)
     legal = viol <= args.max_deviation
