@@ -93,6 +93,25 @@ check("Senate then blocks by hand -> budget", current.timeLimit, 900);
 await selectPrecision("precincts");
 check("and back to precincts -> precision", current.precision, "precincts");
 
+// Above six districts the tolerance follows the statute, not the 100-person
+// congressional habit, and the 100 preset is not offered there.
+const typeK = async (k) => {
+  const box = document.querySelector("input[type=number]");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype, "value").set;
+    setter.call(box, String(k));
+    box.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+};
+await typeK(15);
+check("k=15 -> statutory tolerance", current.maxDeviation, 2126);
+check("k=15 hides the 100 preset", [...document.querySelectorAll(".presets button")]
+  .some((b) => b.textContent.includes("100")), false);
+await typeK(4);
+check("k=4 still offers Tight (100)", [...document.querySelectorAll(".presets button")]
+  .some((b) => b.textContent.includes("Tight")), true);
+
 // Nesting is not a checkbox any more: art. III §35 requires it, and it is
 // what makes k=100 solvable at all. Nothing in the panel may offer it.
 const nestingBoxes = [...document.querySelectorAll("input[type=checkbox]")]

@@ -618,3 +618,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
   box-shadow: var(--shadow);
 }
 .map-pick-readout.is-inert { border-color: var(--line); color: var(--ink-3); }
+
+/* Block detail toggle, beside the label toggle in the zoom column. */
+.map-toggle-blocks { font-size: 13px !important; opacity: 0.6; }
+.map-toggle-blocks:hover { opacity: 1; }
+.map-toggle-blocks.is-on {
+  opacity: 1; color: var(--accent); border-color: var(--accent);
+}

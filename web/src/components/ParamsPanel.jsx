@@ -115,7 +115,24 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
         hint={`ideal population ${int(ideal)} per district`}
         tooltip="How many districts to draw. Iowa has 4 US House seats, 50 state Senate seats and 100 state House seats. Every district must hold roughly the same number of people."
       >
-        <input type="number" min="1" max="100" value={params.k} onChange={set("k")} />
+        <input
+          type="number" min="1" max="100" value={params.k}
+          onChange={(e) =>
+            setParams((p) => {
+              const nk = Number.parseInt(e.target.value, 10);
+              if (!Number.isFinite(nk) || nk <= COUNTY_LIMIT) {
+                return { ...p, k: e.target.value };
+              }
+              // Above six districts the map is legislative, and 100 people is
+              // a target the statute does not ask for: §42.4(1) allows 1% of
+              // ideal, which at k=100 is 319 against 100. Chasing the tighter
+              // number costs search time that buys nothing legal, so the
+              // ceiling follows k. Anyone who wants tighter can type it.
+              return { ...p, k: e.target.value,
+                       maxDeviation: Math.floor(0.01 * (IOWA_TOTAL / nk)) };
+            })
+          }
+        />
       </Field>
 
       {/* The unit is not a setting. Above six districts Polk County alone
@@ -322,11 +339,16 @@ export default function ParamsPanel({ params, setParams, onRun, onCancel, runnin
       </Field>
 
       <div className="presets">
-        <button type="button" onClick={preset({ maxDeviation: 100, deviationMode: "range" })}>
-          Tight (100)
-        </button>
+        {/* "Tight (100)" is offered only where it is cheap. On a legislative
+            map it asks for a precision the statute does not require and the
+            search pays for in time it could have spent on shape. */}
+        {precinct ? null : (
+          <button type="button" onClick={preset({ maxDeviation: 100, deviationMode: "range" })}>
+            Tight (100)
+          </button>
+        )}
         <button type="button" onClick={preset({ maxDeviation: onePct, deviationMode: "range" })}>
-          Iowa 1% rule
+          Iowa 1% rule{precinct ? ` (${int(onePct)})` : ""}
         </button>
       </div>
 

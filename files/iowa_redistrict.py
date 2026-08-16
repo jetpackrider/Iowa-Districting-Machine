@@ -1028,30 +1028,34 @@ def consolidate_counties(ia: Iowa, asg, k, target, mode, verbose=True):
     return asg
 
 
-def smooth_empty_fringe(ia: Iowa, plan: Plan, verbose=True, rounds=6):
-    """Flip unpopulated units that sit on the wrong side of a boundary.
+def smooth_fringe(ia: Iowa, plan: Plan, verbose=True, rounds=8, ceiling=None):
+    """Flip units that sit on the wrong side of a boundary.
 
-    A census block with nobody in it can change district for free: the
-    population window does not move, so nothing about legality is at stake.
-    Where such a block has more neighbours in another district than in its own
-    it is a finger poking across the line, and flipping it strictly shortens
-    the boundary. The search never gets to these because its objective is
-    dominated by population and it has no reason to spend a move on a block
-    worth zero people.
+    A unit whose own district holds a minority of its neighbours is a finger
+    poking across the line. Flipping it shortens the boundary, and the search
+    never gets to these because its objective is population and a lone block
+    is worth almost nothing against it.
 
-    Measured on a k=100 block map: 301 blocks flipped in three seconds, 118 km
-    of boundary gone, population range unchanged at 81 and every district
-    still contiguous. Only empty units move, so the first two of those are
-    guaranteed rather than lucky.
+    The population spread is not allowed to get worse: `ceiling` defaults to
+    the spread the plan already has, so every flip keeps the map at least as
+    balanced as it was found. That turns out to cost nothing worth having. On
+    a k=100 block map, holding the range at 81 gives 737 flips and 361 km of
+    boundary; spending the whole statutory allowance of 319 gives 926 flips
+    and 358 km. The curve is flat, so there is no trade here to offer anyone
+    -- only a free improvement that was being left on the table.
+
+        1,021 fingers -> 349, perimeter 19,674 km -> 19,313 km,
+        worst Polsby-Popper 0.0710 -> 0.0859, range unchanged, contiguous.
+
+    An earlier version moved only unpopulated units, which cannot change the
+    spread at all. That was safe and about a third as good.
     """
-    if not any(ia.pop[c] == 0 for c in range(ia.n)):
-        return 0
+    if ceiling is None:
+        ceiling = max(plan.dp) - min(plan.dp)
     moved = 0
     for _ in range(rounds):
         changed = 0
         for c in range(ia.n):
-            if ia.pop[c] != 0:
-                continue
             here = plan.asg[c]
             tally = {}
             for v in ia.adj[c]:
@@ -1061,6 +1065,12 @@ def smooth_empty_fringe(ia: Iowa, plan: Plan, verbose=True, rounds=6):
             best = max(tally, key=tally.get)
             if best == here or tally[best] <= tally.get(here, 0):
                 continue
+            if ia.pop[c]:
+                dp = list(plan.dp)
+                dp[here] -= ia.pop[c]
+                dp[best] += ia.pop[c]
+                if max(dp) - min(dp) > ceiling:
+                    continue
             plan._shift(c, best)
             plan.asg[c] = best
             if plan.districts_ok((here, best)):
@@ -1072,8 +1082,8 @@ def smooth_empty_fringe(ia: Iowa, plan: Plan, verbose=True, rounds=6):
         if not changed:
             break
     if verbose and moved:
-        print(f"  smoothed {moved:,} unpopulated {ia.unit} off the boundary "
-              f"(population unchanged)")
+        print(f"  smoothed {moved:,} {ia.unit} off the boundary "
+              f"(spread held at {ceiling:,})")
     return moved
 
 
@@ -4338,7 +4348,7 @@ def main(argv=None):
     # cannot change whether the map is legal -- it runs before the legality
     # check so the numbers reported describe the map that gets written.
     if plan is not None:
-        smooth_empty_fringe(ia, plan, verbose=True)
+        smooth_fringe(ia, plan, verbose=True)
 
     viol = plan.violation(args.deviation_mode, ideal)
     legal = viol <= args.max_deviation

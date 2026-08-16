@@ -77,6 +77,10 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
                                   splitCounties = null, onPickCounty = null,
                                   busyCounty = null, blockSource = null }) {
   const [showLabels, setShowLabels] = useState(true);
+  // Block detail is asked for, not inferred. Tying it to zoom meant it
+  // appeared and vanished as you moved around, and gave no way to say "draw
+  // this county properly" while looking at the whole state.
+  const [wantBlocks, setWantBlocks] = useState(false);
   const [hover, setHover] = useState(null);
   const [view, setView] = useState(null);   // null = whole state
   // Block detail for the county being looked at. The map is drawn from
@@ -355,7 +359,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   }, [view, geom]);
 
   useEffect(() => {
-    if (!blockSource || !focusCounty) { setBlocks(null); return; }
+    if (!blockSource || !wantBlocks || !focusCounty) { setBlocks(null); return; }
     if (blocks?.county === focusCounty) return;
     let live = true;
     const { runId, seed } = blockSource;
@@ -371,7 +375,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
       })
       .catch(() => { if (live) setBlocks(null); });
     return () => { live = false; };
-  }, [blockSource, focusCounty, blocks?.county]);
+  }, [blockSource, wantBlocks, focusCounty, blocks?.county]);
 
   const onOver = (e) => {
     const n = e.target?.dataset?.name;
@@ -586,6 +590,18 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
           // the buttons above it and made the column ragged.
           <button type="button" onClick={() => setView(null)}
                   title="Back to the whole state">⤢</button>
+        ) : null}
+        {blockSource ? (
+          <button
+            type="button"
+            onClick={() => setWantBlocks((v) => !v)}
+            className={`map-toggle-blocks${wantBlocks ? " is-on" : ""}`}
+            title={
+              wantBlocks
+                ? "Showing real census blocks for the county in view. Turn off to show the precinct rollup."
+                : "Draw the county in view from its real census blocks. The map is normally the precinct rollup, which is wrong wherever a precinct is split between districts."
+            }
+          >▦</button>
         ) : null}
         <button type="button" onClick={() => setShowLabels(s => !s)}
                 title={showLabels
