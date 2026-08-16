@@ -340,42 +340,62 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   const districts = [...new Set(Object.values(assignment ?? {}))];
   // 2,536 paths is too many to hang a listener on individually, so the group
   // handles it once and reads the name off the target.
-  // The county the view is mostly on, or null when looking at several. Only
-  // asked while zoomed, since at the whole-state view the answer is "all of
-  // them" and 49 MB is not a thing to fetch to answer it.
-  const focusCounty = useMemo(() => {
-    if (!view || !geom) return null;
-    const inView = {};
-    let seen = 0;
+  // Every county with units in view, most-covered first. The toggle used to
+  // depend on one county covering half the screen, which meant it did nothing
+  // at all until you had zoomed a long way in -- the toggle looked broken and
+  // the zoom was doing the work.
+  const countiesInView = useMemo(() => {
+    if (!geom) return [];
+    const box2 = view || full;
+    const seen = {};
     for (const sh of geom.shapes) {
-      if (sh.cx < view.x || sh.cx > view.x + view.w) continue;
-      if (sh.cy < view.y || sh.cy > view.y + view.h) continue;
-      inView[sh.county] = (inView[sh.county] || 0) + 1;
-      seen += 1;
+      if (sh.cx < box2.x || sh.cx > box2.x + box2.w) continue;
+      if (sh.cy < box2.y || sh.cy > box2.y + box2.h) continue;
+      seen[sh.county] = (seen[sh.county] || 0) + 1;
     }
-    if (!seen) return null;
-    const [best, n] = Object.entries(inView).sort((a, b) => b[1] - a[1])[0];
-    return n / seen >= 0.5 ? best : null;
-  }, [view, geom]);
+    return Object.entries(seen).sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  }, [view, full, geom]);
+
+  // Blocks are ~500 KB a county, Polk 2 MB, and the whole state 49 MB. Twenty
+  // is about 17 MB at worst, which a local app can spend, and covers any view
+  // where a block is more than a pixel across. Past that the map says so
+  // rather than fetching the state or silently doing nothing.
+  const BLOCK_COUNTY_CAP = 20;
+  const blocksTooWide = wantBlocks && countiesInView.length > BLOCK_COUNTY_CAP;
+  const blockCounties = useMemo(
+    () => (blocksTooWide ? [] : countiesInView),
+    [blocksTooWide, countiesInView]);
 
   useEffect(() => {
-    if (!blockSource || !wantBlocks || !focusCounty) { setBlocks(null); return; }
-    if (blocks?.county === focusCounty) return;
+    if (!blockSource || !wantBlocks || !blockCounties.length) {
+      setBlocks(null);
+      return;
+    }
+    const key = blockCounties.join(",");
+    if (blocks?.key === key) return;
     let live = true;
     const { runId, seed } = blockSource;
-    Promise.all([
-      fetch(`/api/blocks/${encodeURIComponent(focusCounty)}/outlines`).then((r) => r.ok ? r.json() : null),
-      fetch(`/api/runs/${runId}/blocks/${encodeURIComponent(focusCounty)}?seed=${seed}`).then((r) => r.ok ? r.json() : null),
-    ])
-      // Either missing means there is nothing finer to draw, which is the
-      // ordinary case for a precinct plan or an install without the outlines.
-      .then(([outline, asg]) => {
-        if (!live || !outline || !asg) { if (live) setBlocks(null); return; }
-        setBlocks({ county: focusCounty, shapes: outline.blocks, assignment: asg });
+    Promise.all(blockCounties.map((county) =>
+      Promise.all([
+        fetch(`/api/blocks/${encodeURIComponent(county)}/outlines`).then((r) => r.ok ? r.json() : null),
+        fetch(`/api/runs/${runId}/blocks/${encodeURIComponent(county)}?seed=${seed}`).then((r) => r.ok ? r.json() : null),
+      ])))
+      // Either half missing means there is nothing finer for that county --
+      // ordinary on a precinct plan, or without the outlines built.
+      .then((pairs) => {
+        if (!live) return;
+        const shapes = [];
+        const assignment = {};
+        for (const [outline, asg] of pairs) {
+          if (!outline || !asg) continue;
+          shapes.push(...outline.blocks);
+          Object.assign(assignment, asg);
+        }
+        setBlocks(shapes.length ? { key, shapes, assignment } : null);
       })
       .catch(() => { if (live) setBlocks(null); });
     return () => { live = false; };
-  }, [blockSource, wantBlocks, focusCounty, blocks?.county]);
+  }, [blockSource, wantBlocks, blockCounties, blocks?.key]);
 
   const onOver = (e) => {
     const n = e.target?.dataset?.name;
@@ -564,6 +584,11 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
           </g>
         ) : null}
       </svg>
+      {blocksTooWide ? (
+        <div className="map-pick-readout is-inert">
+          Zoom in to draw blocks — {countiesInView.length} counties in view
+        </div>
+      ) : null}
       {pickMode && hoverCounty ? (
         <div className={`map-pick-readout${
           splitCounties?.includes(hoverCounty) ? "" : " is-inert"}`}>
