@@ -563,17 +563,22 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
 }
 
 /* --- redrawing a county split ------------------------------------------- */
-/* In pick mode the map stops being a picture and becomes a set of targets, so
-   the counties that can be redrawn are the only ones that react. A county with
-   no district boundary through it has nothing to redraw. */
+/* Over half the counties on a k=100 map are not divided and so cannot be
+   redrawn. Marking the eligible ones with 6% white was invisible against a
+   coloured map, so clicking mostly did nothing with nothing to explain why.
+   The eligible ones are left alone and everything else is dimmed instead:
+   subtraction reads where addition did not. */
 .precinct-hits.is-picking { cursor: crosshair; }
-.precinct-hits .is-inert { cursor: not-allowed; }
-.precinct-hits .is-pickable { fill: #fff; fill-opacity: 0.06; }
-.precinct-hits .is-target {
-  fill: #fff; fill-opacity: 0.22;
-  stroke: var(--accent); stroke-width: 0.6; stroke-opacity: 0.9;
+.precinct-hits .is-inert { cursor: not-allowed; fill: #000; fill-opacity: 0.55; }
+.precinct-hits .is-pickable {
+  fill: #fff; fill-opacity: 0.10;
+  stroke: #fff; stroke-width: 0.35; stroke-opacity: 0.55;
 }
-.precinct-hits .is-busy { fill: var(--accent); fill-opacity: 0.18; }
+.precinct-hits .is-target {
+  fill: #fff; fill-opacity: 0.30;
+  stroke: #fff; stroke-width: 0.8; stroke-opacity: 0.95;
+}
+.precinct-hits .is-busy { fill: var(--accent); fill-opacity: 0.35; }
 
 .resplit-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

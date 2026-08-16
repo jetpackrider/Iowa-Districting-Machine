@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { int } from "../format.js";
 
+// "1 county" / "47 counties". Appending "s" gives "countys", which is what it
+// did.
+const counties = (n) => `${n} count${n === 1 ? "y" : "ies"}`;
+
 /**
  * Redraw the district boundary inside one county, leaving the rest alone.
  *
@@ -63,15 +67,15 @@ export default function ResplitBar({
           </span>
         ) : picking ? (
           <span className="resplit-note">
-            {splitCounties.length} county{splitCounties.length === 1 ? "" : "s"} on
-            this map {splitCounties.length === 1 ? "is" : "are"} divided between
+            {counties(splitCounties.length)} on this map{" "}
+            {splitCounties.length === 1 ? "is" : "are"} divided between
             districts. Click one.
           </span>
         ) : (
           <span className="resplit-note">
             {at > 0
               ? `Showing version ${at} of ${versions - 1}: ${seed?.versionLabel ?? ""}`
-              : `${splitCounties.length} divided county${splitCounties.length === 1 ? "" : "s"}`}
+              : `${counties(splitCounties.length)} divided`}
           </span>
         )}
       </span>

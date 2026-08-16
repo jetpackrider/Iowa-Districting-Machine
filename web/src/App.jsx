@@ -248,8 +248,15 @@ export default function App() {
     setHistory((h) => h.map((r) => (r.id === rec.id ? { ...r, status: rec.status } : r)));
   };
 
-  const onPickCounty = async (county) => {
+  const onPickCounty = async (county, eligible = true) => {
     if (!record || !shown || resplitBusy) return;
+    if (!eligible) {
+      // Stay in pick mode: they are hunting for a county to click, and
+      // dropping out of it on a miss makes the tool feel broken.
+      setResplitNote(null);
+      setResplitError(`${county} is not divided between districts — nothing to redraw there.`);
+      return;
+    }
     setPicking(false);
     setResplitError(null);
     setResplitNote(null);

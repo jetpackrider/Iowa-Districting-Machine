@@ -344,7 +344,11 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
     if (!pickMode || !onPickCounty) return;
     const name = e.target?.dataset?.name;
     const c = name && countyAt(name);
-    if (c && splitCounties?.includes(c)) onPickCounty(c);
+    if (!c) return;
+    // A county no district boundary runs through has nothing to redraw.
+    // Saying so beats a click that silently does nothing, which is what more
+    // than half the counties on a k=100 map used to do.
+    onPickCounty(c, splitCounties?.includes(c) === true);
   };
   const hoverShape = hover ? geom.shapes.find((s) => s.name === hover) : null;
 
