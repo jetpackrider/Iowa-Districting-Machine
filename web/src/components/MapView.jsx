@@ -88,7 +88,8 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   // precinct is genuinely divided -- always in the direction of looking
   // tidier. One county of blocks is a couple of thousand shapes, so it can be
   // fetched when there is one county to fetch it for.
-  const [blocks, setBlocks] = useState(null);   // {county, shapes, assignment}
+  const [blocks, setBlocks] = useState(null);   // {key, shapes, assignment}
+  const [blockState, setBlockState] = useState("idle"); // idle|loading|none
   const wrapRef = useRef(null);
   const svgRef = useRef(null);
   const drag = useRef(null);
@@ -384,11 +385,13 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   useEffect(() => {
     if (!blockSource || !wantBlocks || !blockCounties.length) {
       setBlocks(null);
+      setBlockState("idle");
       return;
     }
     const key = blockCounties.join(",");
     if (blocks?.key === key) return;
     let live = true;
+    setBlockState("loading");
     const { runId, seed } = blockSource;
     Promise.all(blockCounties.map((county) =>
       Promise.all([
@@ -407,8 +410,9 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
           Object.assign(assignment, asg);
         }
         setBlocks(shapes.length ? { key, shapes, assignment } : null);
+        setBlockState(shapes.length ? "idle" : "none");
       })
-      .catch(() => { if (live) setBlocks(null); });
+      .catch(() => { if (live) { setBlocks(null); setBlockState("none"); } });
     return () => { live = false; };
   }, [blockSource, wantBlocks, blockCounties, blocks?.key]);
 
@@ -599,9 +603,22 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
           </g>
         ) : null}
       </svg>
-      {blocksTooWide ? (
+      {wantBlocks && blocksTooWide ? (
         <div className="map-pick-readout is-inert">
           Zoom in to draw blocks — {countiesInView.length} counties in view
+        </div>
+      ) : wantBlocks && blockState === "loading" ? (
+        <div className="map-pick-readout is-inert">
+          Loading blocks for {blockCounties.length}{" "}
+          count{blockCounties.length === 1 ? "y" : "ies"}…
+        </div>
+      ) : wantBlocks && blockState === "none" ? (
+        <div className="map-pick-readout is-inert">
+          No block outlines for this county — run files/export_block_geojson.py
+        </div>
+      ) : wantBlocks && blocks ? (
+        <div className="map-pick-readout">
+          Census blocks · {blocks.shapes.length.toLocaleString()} in view
         </div>
       ) : null}
       {pickMode && hoverCounty ? (
