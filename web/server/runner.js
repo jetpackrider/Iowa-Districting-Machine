@@ -230,14 +230,43 @@ function canonicalKey(asg) {
 
 // CP-SAT threads for one seed process. Divided among concurrent seeds and
 // floored at 1, so a single-core machine behaves exactly as it did before.
-export function workersFor(concurrency) {
-  let cores = 1;
-  try {
-    cores = os.availableParallelism?.() ?? os.cpus().length ?? 1;
-  } catch {
-    cores = 1;
+let cachedCores = null;
+
+/**
+ * Cores worth scheduling solver threads onto.
+ *
+ * Apple Silicon reports every core to availableParallelism(), but half of an
+ * M2 Air's eight are efficiency cores that run this work at a fraction of the
+ * speed. Dividing eight by a concurrency of four gave two threads per seed and
+ * eight threads in total against four performance cores -- oversubscribed 2x
+ * at every concurrency setting the panel offers. On a passively cooled machine
+ * that is also how the heat gets made: sustained all-core load, then thermal
+ * throttling, then a seed that reports "no legal map" because its wall-clock
+ * budget bought less work than the same budget buys cold.
+ */
+export function performanceCores() {
+  if (cachedCores !== null) return cachedCores;
+  let cores = 0;
+  if (process.platform === "darwin") {
+    try {
+      const r = spawnSync("sysctl", ["-n", "hw.perflevel0.physicalcpu"],
+                          { encoding: "utf8", timeout: 2000 });
+      cores = Number.parseInt((r.stdout || "").trim(), 10) || 0;
+    } catch { /* fall through */ }
   }
-  return Math.max(1, Math.floor(cores / Math.max(1, concurrency)));
+  if (!cores) {
+    try {
+      cores = os.availableParallelism?.() ?? os.cpus().length ?? 1;
+    } catch {
+      cores = 1;
+    }
+  }
+  cachedCores = Math.max(1, cores);
+  return cachedCores;
+}
+
+export function workersFor(concurrency) {
+  return Math.max(1, Math.floor(performanceCores() / Math.max(1, concurrency)));
 }
 
 function tagFor(p, seed) {
@@ -468,10 +497,24 @@ export class RunManager {
     let nextSeedNum = params.seed + params.seedCount;
     const seenKeys = new Set(); // canonical partition keys of unique legal maps
 
+    const cores = performanceCores();
+    const threads = width * workersFor(params.concurrency);
     this._append(held, null,
       `starting ${queue.length} seed${queue.length > 1 ? "s" : ""} ` +
       `(k=${params.k}, ${params.deviationMode} deviation <= ${params.maxDeviation.toLocaleString()}, ` +
-      `${params.timeLimit}s each, ${width} at a time)`);
+      `${params.timeLimit}s each, ${width} at a time, ` +
+      `${threads} solver thread${threads > 1 ? "s" : ""} on ${cores} fast core${cores > 1 ? "s" : ""})`);
+    // The time limit is wall clock, and wall clock buys less work on a hot
+    // machine than a cold one. On a passively cooled laptop a long run at full
+    // width throttles, and the seeds that lose the race report "no legal map"
+    // for a reason that is not about the map. Saying so beats leaving someone
+    // to wonder why the same settings answered differently yesterday.
+    if (threads >= cores && queue.length * params.timeLimit > 600) {
+      this._append(held, null,
+        `note: this uses every fast core for a while. On a fanless machine ` +
+        `expect throttling, which costs search progress against the same ` +
+        `clock — lower "at a time" if results look worse than usual.`);
+    }
     this._push(held);
 
     let fatal = null;
