@@ -99,6 +99,13 @@ check("undo starts disabled",
 const before = await perim();
 console.log(`  perimeter before: ${before}`);
 
+// Zoom in before picking. Panning captures the pointer, and a captured
+// pointer delivers the click to the svg rather than the precinct, so picking
+// silently did nothing at any zoom level but the first -- which is the only
+// one a test that never zooms would ever see.
+await evaluate(`document.querySelectorAll(".map-zoom button")[0].click()`);
+await sleep(700);
+
 // Enter pick mode, then click a unit belonging to the county.
 await evaluate(`document.querySelector(".resplit-bar button").click()`);
 await sleep(400);
@@ -107,13 +114,30 @@ check("pick mode arms the map",
 check("the county is marked pickable", await evaluate(`
   !!document.querySelector(".precinct-hits .is-pickable")`), true);
 
-const clicked = await evaluate(`(() => {
-  const names = [...document.querySelectorAll(".precinct-hits path")];
-  const hit = names.find((p) => p.classList.contains("is-pickable"));
-  if (!hit) return "none";
-  hit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  return hit.dataset.name;
+// A synthetic event dispatched onto the element bypasses hit-testing, which
+// is exactly the thing that was broken, so this drives the real mouse.
+const spot = await evaluate(`(() => {
+  let best = null, area = 0;
+  for (const el of document.querySelectorAll(".precinct-hits path")) {
+    if (!el.classList.contains("is-pickable")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width * r.height > area) { area = r.width * r.height; best = el; }
+  }
+  if (!best) return null;
+  const r = best.getBoundingClientRect();
+  return JSON.stringify({ x: Math.round(r.x + r.width / 2),
+                          y: Math.round(r.y + r.height / 2),
+                          name: best.dataset.name });
 })()`);
+if (!spot) { chrome.kill(); throw new Error("no pickable county on the map"); }
+const { x, y, name: clicked } = JSON.parse(spot);
+await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, buttons: 0 });
+await sleep(150);
+await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, buttons: 1 });
+await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, buttons: 0 });
+await sleep(600);
+check("a real click while zoomed starts a redraw", await evaluate(
+  `!!document.querySelector(".resplit-bar .resplit-note")?.textContent?.includes("Redrawing")`), true);
 console.log(`  clicked: ${clicked}`);
 
 await until(`!document.querySelector(".resplit-bar .resplit-note")?.textContent?.includes("Redrawing")`,

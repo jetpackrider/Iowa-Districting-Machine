@@ -606,3 +606,15 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0;
   background: none; border: none; padding: 0; text-decoration: underline dotted;
 }
 .panel-meta .panel-meta-button:hover { color: var(--accent); }
+
+/* The county under the cursor while picking. The map is the control here, so
+   the label belongs on the map rather than in the bar below it. */
+.map-pick-readout {
+  position: absolute; left: 10px; top: 10px; z-index: 3;
+  padding: 5px 9px; border-radius: 6px; pointer-events: none;
+  font: 600 12px/1 var(--mono);
+  color: var(--ink); background: var(--card);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow);
+}
+.map-pick-readout.is-inert { border-color: var(--line); color: var(--ink-3); }

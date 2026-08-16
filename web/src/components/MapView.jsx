@@ -294,6 +294,13 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
 
   const onDown = (e) => {
     if (!view) return;                       // nothing to pan until zoomed
+    // Panning captures the pointer, and a captured pointer delivers the
+    // click to the element that captured it -- the svg -- rather than to the
+    // precinct under the cursor. Zoomed in, that made picking a county do
+    // nothing at all while hover carried on working, because hover does not
+    // go through capture. Picking is a click, so while the map is armed for
+    // it there is no panning to capture for.
+    if (pickMode) return;
     drag.current = { start: at(e), box };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
@@ -342,7 +349,13 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   const hoverCounty = pickMode && hover ? countyAt(hover) : null;
   const onPick = (e) => {
     if (!pickMode || !onPickCounty) return;
-    const name = e.target?.dataset?.name;
+    // elementFromPoint as a fallback: any pointer capture in play retargets
+    // the event, and the thing that matters is what is under the cursor.
+    let name = e.target?.dataset?.name;
+    if (!name && e.clientX != null) {
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      name = under?.dataset?.name;
+    }
     const c = name && countyAt(name);
     if (!c) return;
     // A county no district boundary runs through has nothing to redraw.
@@ -427,7 +440,10 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
         {precinct ? null : (
           <DistrictOutline shapes={geom.shapes} assignment={assignment} px={px} />
         )}
-        {countyLabels && showLabels ? (
+        {/* Picking a county means naming one, so the names come back for the
+            duration whatever the label toggle says. With them hidden the mode
+            still worked and was unusable: every county an anonymous shape. */}
+        {countyLabels && (showLabels || pickMode) ? (
           <g className="county-labels" pointerEvents="none">
             {geom.counties.map((c) => (
               <text key={c.name} x={c.cx} y={c.cy} textAnchor="middle"
@@ -464,6 +480,13 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
           </g>
         ) : null}
       </svg>
+      {pickMode && hoverCounty ? (
+        <div className={`map-pick-readout${
+          splitCounties?.includes(hoverCounty) ? "" : " is-inert"}`}>
+          {hoverCounty}
+          {splitCounties?.includes(hoverCounty) ? "" : " — not divided"}
+        </div>
+      ) : null}
       <div className="map-zoom">
         <button type="button" onClick={() => {
           const w = Math.max(full.w / 40, box.w / 1.6);
