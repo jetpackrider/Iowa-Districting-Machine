@@ -1985,8 +1985,36 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
         if verdict == "infeasible":
             return None, info
         if verdict != "feasible":
-            return plan, info
-        plan = Plan(ia, asg, k)
+            # Inconclusive is not a verdict, and it used to be treated as one:
+            # the probe returned its best illegal map and stopped, ending a
+            # 300-second run at 135 seconds with 165 unused. Nothing had been
+            # ruled out -- other seeds of the same run found legal maps on
+            # their first or second anneal -- so the honest thing is to go on
+            # trying with the time that is left. The exact search stays in the
+            # record because a later INFEASIBLE is still worth knowing.
+            left = deadline - time.time()
+            if left > 5:
+                if verbose:
+                    print(f"  inconclusive, not impossible — back to the "
+                          f"heuristic with {left:.0f}s left")
+                plan2, _ = generate(ia, k, target, mode, left * 0.75, seed + 1000,
+                                    radius, verbose=verbose, workers=workers,
+                                    patience=max(patience, 12),
+                                    diminishing=diminishing,
+                                    hint_asg=plan.asg if plan else hint_asg,
+                                    blocks=blocks)
+                if plan2 is not None and plan2.violation(mode, ideal) <= target:
+                    plan = plan2
+                    info["feasibility"] = {
+                        "verdict": "feasible", "proved": False,
+                        "message": f"found after an inconclusive exact search, "
+                                   f"{time.time() - t0:.1f}s"}
+                else:
+                    return plan2 or plan, info
+            else:
+                return plan, info
+        else:
+            plan = Plan(ia, asg, k)
 
     # -- phase 2: tighten until it stops giving -----------------------------
     best = Plan(ia, plan.asg, k, power)
