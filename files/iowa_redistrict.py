@@ -2132,12 +2132,22 @@ def ratchet(ia: Iowa, k, target, mode, power, time_limit, seed, radius,
 COUNTY_SPLIT_PENALTY = 6.0   # how much dearer an intra-county cut is
 CITY_SPLIT_PENALTY = 4.0     # and again inside a city, on top of that
 CITY_AWARE_SWEEP = True      # sweep whole cities; off only to measure its worth
-# A locked city is an indivisible node, so the coarsest thing worth locking is
-# one whole district's population of city -- smaller ceilings pre-release
-# cities the ladder would only have to release later anyway. What makes a lock
-# too strong is not a big city on its own but several sharing a region, and
-# that is what the release ladder below decides rather than this ceiling.
-CITY_LOCK_SHARE = 1.0
+# The largest city worth locking, as a share of a district, where the lock is
+# taken once and cannot be undone.
+#
+# Where a release ladder exists the ceiling can be a whole district: locking
+# too much is recoverable, because the ladder frees cities largest-first until
+# the map solves, and starting greedy is how k=7 came to hold all 1,050 city
+# cores whole including Des Moines.
+#
+# The senate pass has no ladder. It locks once, and if that fails the whole
+# nested solve fails. There the measured ceiling stands: a locked city is one
+# indivisible node, and at k=100 a district is 31,904 people while dozens of
+# cities are most of that, so locking them leaves a packing problem with
+# nothing fine enough to trade back. Raising this to a full district there
+# turned 22 free cities into locked ones and the senate pass went from solving
+# to "violation 18,864".
+CITY_LOCK_SHARE = 0.35
 # What one divided county or city costs the exact splitters, against a
 # tie-break of one unit moved. Large enough that the count dominates, since
 # §42.4(3) counts subdivisions divided and is indifferent to how far in.
@@ -3494,7 +3504,11 @@ def solve_county_first(ia: Iowa, k, target, mode, seed, seconds, workers=1,
     if sen_plan is None or sen_plan.violation(mode, sen_ideal) > sen_target:
         if verbose:
             v = sen_plan.violation(mode, sen_ideal) if sen_plan else "?"
-            print(f"  senate pass failed (violation {v:,})")
+            # This is the optional fast route, not the solve. It missing is
+            # ordinary and the fallback below is the one that matters, so the
+            # wording should not read like the run has gone wrong.
+            print(f"  county-first senate attempt missed by {v:,} people "
+                  f"(optional fast route)")
         return None, {"failure": f"no balanced senate map on hybrid graph"}
 
     sen_asg_h = sen_plan.asg
@@ -3636,7 +3650,7 @@ def solve_nested(ia: Iowa, k, target, mode, seed, seconds, workers=1, radius=2,
         sen_ideal = ia.total / k_sen
         sen_hi = sen_ideal + target
         sen_groups, _ = city_groups(ia, sen_hi,
-                                    cap=hi,
+                                    cap=CITY_LOCK_SHARE * sen_ideal,
                                     verbose=verbose)
         sen_sub = ia.contract(sen_groups)
         if verbose:
@@ -3711,6 +3725,8 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
     # Only lock cities up to this share of a district. Above it the node is
     # too coarse to land the population window on; below it there is always
     # unincorporated land or a smaller town nearby to absorb the remainder.
+    # A whole district: the ladder below releases what turns out to be too
+    # much, so there is nothing to gain by pre-releasing here.
     groups, oversized = city_groups(ia, hi, cap=hi, verbose=verbose)
     groups.sort(key=lambda g: -sum(ia.pop[c] for c in g))
 
@@ -3727,7 +3743,8 @@ def solve_protecting_cities(ia: Iowa, k, target, mode, seed, seconds,
         if asg is not None:
             return asg, info
         if verbose:
-            print("  county-first failed; falling back to senate-city-lock")
+            print("  county-first did not converge (it is the fast path, and "
+                  "it often does not) — using the senate city lock instead")
         asg, info = solve_nested(
             ia, k, target, mode, seed, seconds - 65, workers, radius,
             verbose=False, city_protect=True)
