@@ -256,7 +256,11 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   // Zoom is done by narrowing the viewBox rather than by scaling a transform,
   // so strokes keep their on-screen width and a precinct seam stays hairline
   // however far in you go.
-  const full = geom ? { x: 0, y: 0, w: W, h: geom.height } : null;
+  // Memoised because it feeds effect dependencies. As a fresh object each
+  // render it made every effect below re-run on every render.
+  const full = useMemo(
+    () => (geom ? { x: 0, y: 0, w: W, h: geom.height } : null),
+    [geom]);
   const box = view || full;
 
   const clamp = (b) => {
@@ -381,19 +385,25 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   const blockCounties = useMemo(
     () => (blocksTooWide ? [] : countiesInView),
     [blocksTooWide, countiesInView]);
+  // A string, so the effect compares by value. Depending on the array meant a
+  // new reference every render, and every render cancelled the fetch in
+  // flight and started another -- so with anything re-rendering the page, the
+  // layer sat on "loading" forever and never drew.
+  const blockKey = blockCounties.join(",");
+  const blockRunId = blockSource?.runId ?? null;
+  const blockSeed = blockSource?.seed ?? null;
 
   useEffect(() => {
-    if (!blockSource || !wantBlocks || !blockCounties.length) {
+    if (!blockRunId || !wantBlocks || !blockKey) {
       setBlocks(null);
       setBlockState("idle");
       return;
     }
-    const key = blockCounties.join(",");
-    if (blocks?.key === key) return;
+    const key = blockKey;
     let live = true;
     setBlockState("loading");
-    const { runId, seed } = blockSource;
-    Promise.all(blockCounties.map((county) =>
+    const runId = blockRunId, seed = blockSeed;
+    Promise.all(key.split(",").map((county) =>
       Promise.all([
         fetch(`/api/blocks/${encodeURIComponent(county)}/outlines`).then((r) => r.ok ? r.json() : null),
         fetch(`/api/runs/${runId}/blocks/${encodeURIComponent(county)}?seed=${seed}`).then((r) => r.ok ? r.json() : null),
@@ -414,7 +424,7 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
       })
       .catch(() => { if (live) { setBlocks(null); setBlockState("none"); } });
     return () => { live = false; };
-  }, [blockSource, wantBlocks, blockCounties, blocks?.key]);
+  }, [blockRunId, blockSeed, wantBlocks, blockKey]);
 
   const onOver = (e) => {
     const n = e.target?.dataset?.name;

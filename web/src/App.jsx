@@ -217,6 +217,14 @@ export default function App() {
     );
   }, [record, selectedSeed]);
 
+  // Memoised: handed straight into an effect dependency, and as a fresh
+  // object each render it restarted that effect every time the elapsed-time
+  // timer ticked.
+  const blockSource = useMemo(
+    () => (record?.params?.unit === "blocks" && shown?.files?.csv
+      ? { runId: record.id, seed: shown.seed } : null),
+    [record?.params?.unit, record?.id, shown?.files?.csv, shown?.seed]);
+
   // Which counties a district boundary runs through, and so which ones there
   // is anything to redraw. The seed's stored assignment is written in the
   // outline file's own row order precisely so the two line up here.
@@ -411,8 +419,7 @@ export default function App() {
             countyLabels={params.countyLabels}
             outlines={outlines}
             countyOutlines={outlinesByUnit.counties || null}
-            blockSource={record?.params?.unit === "blocks" && shown?.files?.csv
-              ? { runId: record.id, seed: shown.seed } : null}
+            blockSource={blockSource}
             onExportDRA={record && record.status !== "running" && shown?.files?.csv
               ? onExportDRA : null}
             resplit={canResplit ? {
