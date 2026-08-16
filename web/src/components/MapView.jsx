@@ -104,9 +104,20 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
     const py = (y) => PAD + (maxy - y) * s; // SVG y grows downward
     const shapes = outlines.shapes.map((c) => {
       const [rx, ry] = bboxCenter(c.rings);
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const r of c.rings) {
+        for (const [x, y] of r) {
+          const sx = px(x), sy = py(y);
+          if (sx < x0) x0 = sx;
+          if (sx > x1) x1 = sx;
+          if (sy < y0) y0 = sy;
+          if (sy > y1) y1 = sy;
+        }
+      }
       return {
         name: c.name,
         county: c.county || c.name,
+        x0, y0, x1, y1,
         d: c.rings
           .map((r) => "M" + r.map(([x, y]) => `${px(x).toFixed(1)},${py(y).toFixed(1)}`).join("L") + "Z")
           .join(""),
@@ -347,10 +358,14 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
   const countiesInView = useMemo(() => {
     if (!geom) return [];
     const box2 = view || full;
+    // Overlap, not centroid. Testing whether a precinct's centre is on screen
+    // finds nothing once you are zoomed inside a single precinct -- which is
+    // exactly when block detail is worth having -- so the layer went blank at
+    // the zoom levels it was built for.
     const seen = {};
+    const rx = box2.x + box2.w, by = box2.y + box2.h;
     for (const sh of geom.shapes) {
-      if (sh.cx < box2.x || sh.cx > box2.x + box2.w) continue;
-      if (sh.cy < box2.y || sh.cy > box2.y + box2.h) continue;
+      if (sh.x1 < box2.x || sh.x0 > rx || sh.y1 < box2.y || sh.y0 > by) continue;
       seen[sh.county] = (seen[sh.county] || 0) + 1;
     }
     return Object.entries(seen).sort((a, b) => b[1] - a[1]).map(([c]) => c);
