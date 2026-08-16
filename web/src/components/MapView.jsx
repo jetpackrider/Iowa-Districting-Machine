@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { districtColor } from "../palette.js";
 import { int } from "../format.js";
+import { loadCountyBlocks, loadCountyBlockPlan } from "../outlines.js";
 
 // District outline for county maps: build it from shared segments between
 // shapes whose districts disagree. County polygons tile perfectly so every
@@ -405,8 +406,8 @@ export default function MapView({ outlines, countyOutlines, assignment, pops,
     const runId = blockRunId, seed = blockSeed;
     Promise.all(key.split(",").map((county) =>
       Promise.all([
-        fetch(`/api/blocks/${encodeURIComponent(county)}/outlines`).then((r) => r.ok ? r.json() : null),
-        fetch(`/api/runs/${runId}/blocks/${encodeURIComponent(county)}?seed=${seed}`).then((r) => r.ok ? r.json() : null),
+        loadCountyBlocks(county),
+        loadCountyBlockPlan(runId, seed, county),
       ])))
       // Either half missing means there is nothing finer for that county --
       // ordinary on a precinct plan, or without the outlines built.

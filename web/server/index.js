@@ -92,6 +92,7 @@ app.get("/api/blocks/:county/outlines", (req, res) => {
   const body = blockOutlines(req.params.county);
   if (!body) return res.status(404).json({ error: "no block outlines for that county" });
   res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Encoding", "gzip");
   res.setHeader("Cache-Control", "public, max-age=86400");
   res.send(body);
 });

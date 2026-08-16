@@ -59,3 +59,32 @@ export function loadAssignment(url) {
     })
     .then(parseAssignment);
 }
+
+
+// Block outlines for one county, kept once fetched. Panning changes which
+// counties are in view constantly, and without this every nudge re-fetched
+// counties already in hand -- the transfer is the entire cost of this layer,
+// so paying it twice is the whole problem.
+const blockCache = new Map();
+
+export function loadCountyBlocks(county) {
+  if (!blockCache.has(county)) {
+    blockCache.set(county, fetch(`/api/blocks/${encodeURIComponent(county)}/outlines`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null));
+  }
+  return blockCache.get(county);
+}
+
+// Assignments belong to a plan, so they are keyed by run, seed and county.
+const planCache = new Map();
+
+export function loadCountyBlockPlan(runId, seed, county) {
+  const key = `${runId}|${seed}|${county}`;
+  if (!planCache.has(key)) {
+    planCache.set(key, fetch(`/api/runs/${runId}/blocks/${encodeURIComponent(county)}?seed=${seed}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null));
+  }
+  return planCache.get(key);
+}

@@ -12,6 +12,7 @@ import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { generateThumbnail } from "./thumbnail.js";
+import zlib from "node:zlib";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, "../..");
@@ -872,10 +873,22 @@ function readAssignment(file) {
 //
 // One county at a time, because the state is 175,199 shapes and 49 MB while a
 // county is a few thousand and under two.
+// Gzipped once and kept. A county's outlines are 2 MB of JSON that shrink
+// 5.5x, and measured in the browser the fetch was 237 ms against 25 ms to
+// parse and draw it -- so the transfer was the whole cost and none of it was
+// computation. Compressing on every request would trade that for CPU; these
+// files never change, so it is done once.
+const gzipCache = new Map();
+
 export function blockOutlines(county) {
+  if (!/^[A-Za-z' .-]+$/.test(county)) return null;
+  const hit = gzipCache.get(county);
+  if (hit) return hit;
   const file = path.join(DATA_DIR, "blocks", `${county}.json`);
-  if (!/^[A-Za-z' .-]+$/.test(county) || !fs.existsSync(file)) return null;
-  return fs.readFileSync(file, "utf8");
+  if (!fs.existsSync(file)) return null;
+  const gz = zlib.gzipSync(fs.readFileSync(file), { level: 6 });
+  gzipCache.set(county, gz);
+  return gz;
 }
 
 /** That county's slice of a seed's block plan: geoid -> district. */
